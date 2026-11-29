@@ -1,0 +1,19 @@
+# Android Gradle build artifacts
+*.iml
+.gradle
+/local.properties
+/.idea
+.DS_Store
+/build
+/app/build
+captures/
+.externalNativeBuild
+.cxx
+*.apk
+*.aab
+
+# User personal backups & recovery files
+/recovered_backup/
+/recovered_backup/**
+*.tmp
+*.log

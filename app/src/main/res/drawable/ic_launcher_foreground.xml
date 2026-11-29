@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Dark elevated terminal frame safely inside 66dp adaptive safe zone -->
+    <path
+        android:pathData="M37,30 L71,30 A11,11 0 0 1 82,41 L82,67 A11,11 0 0 1 71,78 L37,78 A11,11 0 0 1 26,67 L26,41 A11,11 0 0 1 37,30 Z"
+        android:strokeWidth="1.8">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="78"
+                android:startX="54"
+                android:startY="30"
+                android:type="linear">
+                <item
+                    android:color="#FF1A1A20"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF101014"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:endX="54"
+                android:endY="78"
+                android:startX="54"
+                android:startY="30"
+                android:type="linear">
+                <item
+                    android:color="#FF3A3A44"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FF222228"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Active status dot top-left -->
+    <path
+        android:fillColor="#FF4ADE80"
+        android:pathData="M34.5,37 m-1.8,0 a1.8,1.8 0 1,0 3.6,0 a1.8,1.8 0 1,0 -3.6,0" />
+
+    <!-- Emerald prompt chevron (❯) -->
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M39,45.5 L49.5,55.5 L39,65.5"
+        android:strokeColor="#FF4ADE80"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="4.6" />
+
+    <!-- Crisp off-white terminal cursor bar (_) -->
+    <path
+        android:fillColor="#FFF4F4F5"
+        android:pathData="M55.5,63 L69.5,63 A2.2,2.2 0 0 1 71.7,65.2 L71.7,65.2 A2.2,2.2 0 0 1 69.5,67.4 L55.5,67.4 A2.2,2.2 0 0 1 53.3,65.2 L53.3,65.2 A2.2,2.2 0 0 1 55.5,63 Z" />
+</vector>
