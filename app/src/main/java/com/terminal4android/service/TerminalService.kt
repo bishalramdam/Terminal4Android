@@ -160,6 +160,22 @@ class TerminalService : Service() {
         }
     }
 
+    fun selectNextSession() {
+        val list = _sessions.value
+        if (list.size <= 1) return
+        val currentIndex = list.indexOfFirst { it.id == _activeSessionId.value }
+        val nextIndex = if (currentIndex == -1 || currentIndex >= list.size - 1) 0 else currentIndex + 1
+        _activeSessionId.value = list[nextIndex].id
+    }
+
+    fun selectPreviousSession() {
+        val list = _sessions.value
+        if (list.size <= 1) return
+        val currentIndex = list.indexOfFirst { it.id == _activeSessionId.value }
+        val prevIndex = if (currentIndex <= 0) list.size - 1 else currentIndex - 1
+        _activeSessionId.value = list[prevIndex].id
+    }
+
     fun closeSession(id: String) {
         val target = _sessions.value.find { it.id == id } ?: return
         handleSessionTerminated(target)

@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -97,7 +98,7 @@ fun TerminalScreen(service: TerminalService) {
     var fontSizeSp by remember { mutableFloatStateOf(13.5f) }
     var ctrlActive by remember { mutableStateOf(false) }
     var altActive by remember { mutableStateOf(false) }
-    var showActionDialog by remember { mutableStateOf(false) }
+    var scrollOffsetRows by remember { mutableIntStateOf(0) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var measuredRows by remember { mutableIntStateOf(24) }
@@ -229,12 +230,20 @@ fun TerminalScreen(service: TerminalService) {
                         setFontSize(fontSizeSp)
                         setCallbacks(
                             onFontChanged = { fontSizeSp = it },
-                            onLongPress = { showActionDialog = true },
                             onMeasuredGrid = { r, c ->
                                 measuredRows = r
                                 measuredCols = c
                                 service.ensureInitialSession(r, c)
-                            }
+                            },
+                            onNextTab = {
+                                service.selectNextSession()
+                                Toast.makeText(context, "Tab switched", Toast.LENGTH_SHORT).show()
+                            },
+                            onPrevTab = {
+                                service.selectPreviousSession()
+                                Toast.makeText(context, "Tab switched", Toast.LENGTH_SHORT).show()
+                            },
+                            onScrollOffsetChanged = { scrollOffsetRows = it }
                         )
                         attachSession(activeSession)
                         surfaceViewRef = this
@@ -247,39 +256,28 @@ fun TerminalScreen(service: TerminalService) {
                 },
                 modifier = Modifier.fillMaxSize()
             )
-        }
-    }
 
-    if (showActionDialog && activeSession != null) {
-        AlertDialog(
-            onDismissRequest = { showActionDialog = false },
-            title = { Text("Terminal Actions") },
-            text = { Text("Grid: ${measuredCols}x${measuredRows} · ${fontSizeSp.toInt()}sp\nTheme: ${currentTheme.name}") },
-            confirmButton = {
-                TextButton(onClick = {
-                    pasteClipboard(context, activeSession)
-                    showActionDialog = false
-                }) {
-                    Text("Paste")
-                }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = {
-                        copySessionText(context, activeSession)
-                        showActionDialog = false
-                    }) {
-                        Text("Copy Output")
-                    }
-                    TextButton(onClick = {
-                        activeSession.write(byteArrayOf(0x0C))
-                        showActionDialog = false
-                    }) {
-                        Text("Clear")
-                    }
+            // Floating Jump-to-Bottom button when scrolled up
+            if (scrollOffsetRows > 5) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 16.dp, bottom = 16.dp)
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color(currentTheme.accent).copy(alpha = 0.9f))
+                        .clickable { surfaceViewRef?.scrollToBottom() },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Jump to Bottom",
+                        tint = Color(currentTheme.background),
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
             }
-        )
+        }
     }
 
     if (showHistoryDialog && activeSession != null) {

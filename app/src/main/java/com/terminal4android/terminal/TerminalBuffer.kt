@@ -64,6 +64,14 @@ class TerminalRow(cols: Int) {
         softWrapped = other.softWrapped
     }
 
+    fun lastNonSpaceCol(): Int {
+        var end = chars.size - 1
+        while (end >= 0 && chars[end] <= ' '.code) {
+            end--
+        }
+        return max(0, end)
+    }
+
     fun toPlainText(): String {
         var end = chars.size
         while (end > 0 && chars[end - 1] == ' '.code) {
@@ -516,23 +524,125 @@ class TerminalBuffer(
     }
 
     @Synchronized
+    fun totalVirtualRows(): Int {
+        val sbSize = if (usingAltScreen) 0 else scrollback.size
+        return sbSize + rows
+    }
+
+    @Synchronized
+    fun getRowAtVirtualIndex(virtualIndex: Int): TerminalRow? {
+        val sbSize = if (usingAltScreen) 0 else scrollback.size
+        val total = sbSize + rows
+        if (virtualIndex !in 0 until total) return null
+        return if (virtualIndex < sbSize) {
+            scrollback[virtualIndex]
+        } else {
+            activeScreen[virtualIndex - sbSize]
+        }
+    }
+
+    private data class SelectionCoords(val sRow: Int, val sCol: Int, val eRow: Int, val eCol: Int)
+
+    @Synchronized
+    fun getSelectedText(startVRow: Int, startCol: Int, endVRow: Int, endCol: Int): String {
+        val (sRow, sCol, eRow, eCol) = if (startVRow < endVRow || (startVRow == endVRow && startCol <= endCol)) {
+            SelectionCoords(startVRow, startCol, endVRow, endCol)
+        } else {
+            SelectionCoords(endVRow, endCol, startVRow, startCol)
+        }
+
+        val total = totalVirtualRows()
+        if (sRow >= total || eRow < 0) return ""
+        val clampedSRow = sRow.coerceIn(0, total - 1)
+        val clampedERow = eRow.coerceIn(0, total - 1)
+
+        val sb = StringBuilder()
+        for (r in clampedSRow..clampedERow) {
+            val row = getRowAtVirtualIndex(r) ?: continue
+            val cFrom = if (r == clampedSRow) sCol.coerceIn(0, cols) else 0
+            val cTo = if (r == clampedERow) (eCol + 1).coerceIn(0, cols) else cols
+
+            val rowSb = StringBuilder()
+            for (c in cFrom until cTo) {
+                val cp = if (c < row.chars.size) row.chars[c] else ' '.code
+                if (cp > 0) rowSb.appendCodePoint(cp)
+            }
+            if (r < clampedERow) {
+                if (row.softWrapped) {
+                    sb.append(rowSb)
+                } else {
+                    sb.append(rowSb.toString().trimEnd()).append('\n')
+                }
+            } else {
+                sb.append(rowSb)
+            }
+        }
+        return sb.toString()
+    }
+
+    @Synchronized
+    fun getWordBoundaries(virtualRow: Int, col: Int): Pair<Int, Int> {
+        val row = getRowAtVirtualIndex(virtualRow) ?: return Pair(col, col)
+        val clampedCol = col.coerceIn(0, cols - 1)
+        val targetChar = if (clampedCol < row.chars.size) row.chars[clampedCol] else ' '.code
+
+        if (targetChar <= ' '.code) {
+            return Pair(clampedCol, clampedCol)
+        }
+
+        var start = clampedCol
+        while (start > 0 && row.chars[start - 1] > ' '.code) {
+            start--
+        }
+
+        var end = clampedCol
+        while (end < cols - 1 && row.chars[end + 1] > ' '.code) {
+            end++
+        }
+
+        return Pair(start, end)
+    }
+
+    @Synchronized
+    fun getLineBoundaries(virtualRow: Int): Pair<Int, Int> {
+        val row = getRowAtVirtualIndex(virtualRow) ?: return Pair(0, cols - 1)
+        var lastNonSpace = 0
+        for (c in (cols - 1) downTo 0) {
+            if (row.chars[c] > ' '.code) {
+                lastNonSpace = c
+                break
+            }
+        }
+        return Pair(0, lastNonSpace)
+    }
+
+    @Synchronized
     fun readPromptState(): PromptState? {
         if (usingAltScreen || cursorRow !in 0 until rows || cols < 3) return null
         val row = activeScreen[cursorRow]
-        val isUserPrompt = row.chars[0] == 0x276F && row.chars[1] == ' '.code
-        val isRootPrompt = row.chars[0] == '#'.code && row.chars[1] == ' '.code &&
-            cursorRow > 0 && activeScreen[cursorRow - 1].toPlainText().startsWith("root@android")
-        if (!isUserPrompt && !isRootPrompt) return null
 
-        var lastNonSpace = 2
-        for (c in 2 until cols) {
+        // Detect prompt separator symbol ('❯ ', '# ', '$ ', '> ')
+        var promptStartCol = -1
+        for (c in 0 until minOf(40, cols - 1)) {
+            val ch = row.chars[c]
+            val nextCh = row.chars[c + 1]
+            if ((ch == 0x276F || ch == '$'.code || ch == '#'.code || ch == '>'.code) && nextCh == ' '.code) {
+                promptStartCol = c + 2
+                break
+            }
+        }
+
+        if (promptStartCol == -1) return null
+
+        var lastNonSpace = promptStartCol
+        for (c in promptStartCol until cols) {
             if (row.chars[c] > ' '.code) {
                 lastNonSpace = c + 1
             }
         }
-        val endCol = max(lastNonSpace, cursorCol.coerceIn(2, cols))
+        val endCol = max(lastNonSpace, cursorCol.coerceIn(promptStartCol, cols))
         val sb = StringBuilder()
-        for (c in 2 until endCol) {
+        for (c in promptStartCol until endCol) {
             val cp = row.chars[c]
             if (cp > 0) sb.appendCodePoint(cp)
         }
@@ -540,7 +650,8 @@ class TerminalBuffer(
             input = sb.toString(),
             cursorAtEnd = cursorCol >= lastNonSpace,
             cursorRow = cursorRow,
-            cursorCol = cursorCol
+            cursorCol = cursorCol,
+            promptStartCol = promptStartCol
         )
     }
 
@@ -548,7 +659,8 @@ class TerminalBuffer(
         val input: String,
         val cursorAtEnd: Boolean,
         val cursorRow: Int,
-        val cursorCol: Int
+        val cursorCol: Int,
+        val promptStartCol: Int
     )
 
     class Snapshot(

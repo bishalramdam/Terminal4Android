@@ -100,6 +100,7 @@ class TerminalEmulatorTest {
         val prompt = buf.readPromptState()
         assertNotNull(prompt)
         assertEquals("sys", prompt!!.input)
+        assertEquals(2, prompt.promptStartCol)
         assertTrue(prompt.cursorAtEnd)
 
         val tempDir = Files.createTempDirectory("t4a_hist_test").toFile()
@@ -116,5 +117,38 @@ class TerminalEmulatorTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun textSelectionAndWordBoundaries() {
+        val buf = TerminalBuffer(5, 40)
+        val parser = AnsiParser(buf)
+        parser.process("echo https://alpinelinux.org/ test\r\nline2 world".toByteArray(Charsets.UTF_8))
+
+        // Total virtual rows = 5
+        assertEquals(5, buf.totalVirtualRows())
+
+        // Row 0 has "echo https://alpinelinux.org/ test"
+        // Col 0..3: "echo"
+        val (wStart1, wEnd1) = buf.getWordBoundaries(0, 1)
+        assertEquals(0, wStart1)
+        assertEquals(3, wEnd1)
+        assertEquals("echo", buf.getSelectedText(0, wStart1, 0, wEnd1))
+
+        // Col 5..28: "https://alpinelinux.org/"
+        val (urlStart, urlEnd) = buf.getWordBoundaries(0, 10)
+        assertEquals(5, urlStart)
+        assertEquals(28, urlEnd)
+        assertEquals("https://alpinelinux.org/", buf.getSelectedText(0, urlStart, 0, urlEnd))
+
+        // Multi-line selection: from "test" on line 0 to "line2" on line 1
+        val multiLineText = buf.getSelectedText(0, 30, 1, 4)
+        assertEquals("test\nline2", multiLineText)
+
+        // Line boundaries
+        val (lStart, lEnd) = buf.getLineBoundaries(1)
+        assertEquals(0, lStart)
+        assertEquals(10, lEnd) // "line2 world" ends at index 10
+        assertEquals("line2 world", buf.getSelectedText(1, lStart, 1, lEnd))
     }
 }
