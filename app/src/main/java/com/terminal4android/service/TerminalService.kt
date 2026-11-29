@@ -120,6 +120,7 @@ class TerminalService : Service() {
 
     fun createSession(rows: Int = 24, cols: Int = 44): TerminalSession {
         val username = authManager.getUsername()
+        rootfsManager.ensureUserShellConfig(username)
         val insideHome = rootfsManager.userHomeInsideRootfs(username)
         val hostHome = rootfsManager.hostUserHome(username).apply { mkdirs() }
         val spec = rootfsManager.buildProotLaunchSpec(

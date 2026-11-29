@@ -114,10 +114,15 @@ class RootfsManager(private val context: Context) {
 
         val userHome = File(rootfsDir, "home/$username").apply { mkdirs() }
         File(userHome, "projects").mkdirs()
+        File(userHome, ".local/bin").mkdirs()
+        File(userHome, "bin").mkdirs()
         val rootHome = File(rootfsDir, "root").apply { mkdirs() }
+        File(rootHome, ".local/bin").mkdirs()
+        File(rootHome, "bin").mkdirs()
 
         val userRc = """
             # Terminal4Android Alpine shell profile
+            export PATH="${'$'}HOME/.local/bin:${'$'}HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${'$'}PATH"
             export HISTFILE="${'$'}HOME/.ash_history"
             export HISTSIZE=5000
 
@@ -166,19 +171,58 @@ class RootfsManager(private val context: Context) {
         File(userHome, ".ashrc").writeText(userRc)
         File(userHome, ".profile").writeText(
             """
+            export PATH="${'$'}HOME/.local/bin:${'$'}HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${'$'}PATH"
             export ENV="${'$'}HOME/.ashrc"
             . "${'$'}HOME/.ashrc"
             printf '\033[1;37mTerminal4Android\033[0m \033[2m· Alpine %s · %s\033[0m\n' "$(uname -m)" "$(id -un)"
+            """.trimIndent() + "\n"
+        )
+        File(userHome, ".bashrc").writeText(
+            """
+            export PATH="${'$'}HOME/.local/bin:${'$'}HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${'$'}PATH"
+            [ -f "${'$'}HOME/.ashrc" ] && . "${'$'}HOME/.ashrc"
             """.trimIndent() + "\n"
         )
 
         File(rootHome, ".ashrc").writeText(userRc)
         File(rootHome, ".profile").writeText(
             """
+            export PATH="/root/.local/bin:/root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${'$'}PATH"
             export ENV="${'$'}HOME/.ashrc"
             . "${'$'}HOME/.ashrc"
             """.trimIndent() + "\n"
         )
+        File(rootHome, ".bashrc").writeText(
+            """
+            export PATH="/root/.local/bin:/root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${'$'}PATH"
+            [ -f "/root/.ashrc" ] && . "/root/.ashrc"
+            """.trimIndent() + "\n"
+        )
+    }
+
+    fun ensureUserShellConfig(username: String) {
+        val userHome = File(rootfsDir, "home/$username")
+        if (!userHome.exists()) return
+        File(userHome, ".local/bin").mkdirs()
+        File(userHome, "bin").mkdirs()
+        File(userHome, "projects").mkdirs()
+
+        val ashrcFile = File(userHome, ".ashrc")
+        if (!ashrcFile.exists() || !ashrcFile.readText().contains(".local/bin")) {
+            val existing = if (ashrcFile.exists()) ashrcFile.readText() else ""
+            ashrcFile.writeText("export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH\"\n" + existing)
+        }
+
+        val profileFile = File(userHome, ".profile")
+        if (!profileFile.exists() || !profileFile.readText().contains(".local/bin")) {
+            val existing = if (profileFile.exists()) profileFile.readText() else ""
+            profileFile.writeText("export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH\"\n" + existing)
+        }
+
+        val bashrcFile = File(userHome, ".bashrc")
+        if (!bashrcFile.exists() || !bashrcFile.readText().contains(".local/bin")) {
+            bashrcFile.writeText("export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH\"\n[ -f \"\$HOME/.ashrc\" ] && . \"\$HOME/.ashrc\"\n")
+        }
     }
 
     fun buildProotLaunchSpec(
@@ -233,7 +277,7 @@ class RootfsManager(private val context: Context) {
             "SHELL=/bin/sh",
             "ENV=$homeInside/.ashrc",
             "TMPDIR=/tmp",
-            "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "PATH=$homeInside/.local/bin:$homeInside/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
             "PROOT_LOADER=$loaderBin",
             "PROOT_LOADER_32=$loader32Bin",
             "PROOT_TMP_DIR=${context.cacheDir.absolutePath}",
