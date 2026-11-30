@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
@@ -101,6 +102,7 @@ fun TerminalScreen(service: TerminalService) {
     var scrollOffsetRows by remember { mutableIntStateOf(0) }
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
+    var showDebugDialog by remember { mutableStateOf(false) }
     var measuredRows by remember { mutableIntStateOf(24) }
     var measuredCols by remember { mutableIntStateOf(44) }
 
@@ -174,6 +176,7 @@ fun TerminalScreen(service: TerminalService) {
                 onPaste = {
                     activeSession?.let { pasteClipboard(context, it) }
                 },
+                onOpenDebug = { showDebugDialog = true },
                 onOpenSettings = { showSettingsDialog = true }
             )
         },
@@ -303,6 +306,14 @@ fun TerminalScreen(service: TerminalService) {
         SettingsDialog(
             service = service,
             onDismiss = { showSettingsDialog = false }
+        )
+    }
+
+    if (showDebugDialog) {
+        DebugDialog(
+            rootfsManager = service.rootfsManager,
+            username = service.authManager.getUsername(),
+            onDismiss = { showDebugDialog = false }
         )
     }
 }
@@ -481,6 +492,7 @@ private fun SessionTabBar(
     onToggleTheme: () -> Unit,
     onCopyAll: () -> Unit,
     onPaste: () -> Unit,
+    onOpenDebug: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     Column(
@@ -562,6 +574,9 @@ private fun SessionTabBar(
             }
             IconButton(onClick = onToggleTheme, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Palette, contentDescription = "Theme", tint = Color(theme.foreground), modifier = Modifier.size(16.dp))
+            }
+            IconButton(onClick = onOpenDebug, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.BugReport, contentDescription = "Debug & Network Hub", tint = Color(theme.foreground), modifier = Modifier.size(17.dp))
             }
             IconButton(onClick = onOpenSettings, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Settings, contentDescription = "Settings", tint = Color(theme.foreground), modifier = Modifier.size(16.dp))

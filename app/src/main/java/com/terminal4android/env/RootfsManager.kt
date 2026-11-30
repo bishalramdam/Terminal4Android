@@ -104,6 +104,26 @@ class RootfsManager(private val context: Context) {
             (filteredGroup + "$username:x:1000:").joinToString("\n") + "\n"
         )
 
+        // Ensure /etc/shadow has an entry for the user so Dropbear / PAM / shadow auth works
+        val shadowFile = File(rootfsDir, "etc/shadow")
+        val existingShadow = if (shadowFile.exists()) shadowFile.readLines() else listOf("root:*::0:::::")
+        val hasUserShadow = existingShadow.any { it.startsWith("$username:") }
+        if (!hasUserShadow) {
+            shadowFile.writeText(
+                (existingShadow.filterNot { it.startsWith("$username:") } + "$username::19000:0:99999:7:::").joinToString("\n") + "\n"
+            )
+        }
+
+        // Ensure /etc/environment and /etc/profile.d/00-localbin.sh make ~/.local/bin universal across all shells
+        val envFile = File(rootfsDir, "etc/environment")
+        envFile.writeText("PATH=/home/$username/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n")
+
+        val profileD = File(rootfsDir, "etc/profile.d")
+        profileD.mkdirs()
+        File(profileD, "00-localbin.sh").writeText(
+            "export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH\"\n"
+        )
+
         // Create placeholder /usr/local/bin/sudo target so proot -b binds cleanly onto it
         val sudoMountPoint = File(rootfsDir, "usr/local/bin/sudo")
         if (!sudoMountPoint.exists()) {
@@ -113,6 +133,30 @@ class RootfsManager(private val context: Context) {
             Os.chmod(sudoMountPoint.absolutePath, 0b111_101_101)
         } catch (_: Exception) {
         }
+
+        val t4aDebugScript = File(rootfsDir, "usr/local/bin/t4a-debug")
+        File(rootfsDir, "usr/local/bin").mkdirs()
+        t4aDebugScript.writeText(
+            """
+            #!/bin/sh
+            printf '\033[1;36m=== Terminal4Android Debug & Network Info ===\033[0m\n'
+            printf '\033[1;32mHost:\033[0m   %s | \033[1;32mArch:\033[0m %s | \033[1;32mUser:\033[0m %s\n' "${'$'}(hostname 2>/dev/null)" "${'$'}(uname -m)" "${'$'}(whoami)"
+            printf '\033[1;32mIP:\033[0m     %s\n' "${'$'}(ip -4 addr show 2>/dev/null | grep -E 'inet ' | grep -v '127.0.0.1' | awk '{print ${'$'}2}' | cut -d/ -f1 | head -n 1 || echo 'Not connected')"
+            printf '\n\033[1;36m=== Fixed SSH Server (Port 8022) ===\033[0m\n'
+            if nc -z -w 1 127.0.0.1 8022 2>/dev/null || pgrep dropbear >/dev/null 2>&1; then
+                printf '\033[1;32mStatus:\033[0m  RUNNING on port 8022\n'
+                printf '\033[1;33mWi-Fi:\033[0m   ssh %s@<device-ip> -p 8022\n' "${'$'}(whoami)"
+                printf '\033[1;33mUSB:\033[0m     adb forward tcp:8022 tcp:8022 && ssh %s@localhost -p 8022\n' "${'$'}(whoami)"
+            else
+                printf '\033[1;31mStatus:\033[0m  STOPPED (Start via top-bar Bug icon or run: dropbear -R -p 8022 -E &)\n'
+            fi
+            printf '\n\033[1;36m=== Sockets & Permissions ===\033[0m\n'
+            ls -ld /tmp /run/t4a 2>/dev/null
+            """.trimIndent() + "\n"
+        )
+        try {
+            Os.chmod(t4aDebugScript.absolutePath, 0b111_101_101)
+        } catch (_: Exception) {}
 
         val userHome = File(rootfsDir, "home/$username").apply { mkdirs() }
         File(userHome, "projects").mkdirs()
@@ -210,6 +254,30 @@ class RootfsManager(private val context: Context) {
             Os.chmod(tmpDir.absolutePath, 0b001_111_111_111)
         } catch (_: Exception) {
         }
+
+        val t4aDebugScript = File(rootfsDir, "usr/local/bin/t4a-debug")
+        File(rootfsDir, "usr/local/bin").mkdirs()
+        t4aDebugScript.writeText(
+            """
+            #!/bin/sh
+            printf '\033[1;36m=== Terminal4Android Debug & Network Info ===\033[0m\n'
+            printf '\033[1;32mHost:\033[0m   %s | \033[1;32mArch:\033[0m %s | \033[1;32mUser:\033[0m %s\n' "${'$'}(hostname 2>/dev/null)" "${'$'}(uname -m)" "${'$'}(whoami)"
+            printf '\033[1;32mIP:\033[0m     %s\n' "${'$'}(ip -4 addr show 2>/dev/null | grep -E 'inet ' | grep -v '127.0.0.1' | awk '{print ${'$'}2}' | cut -d/ -f1 | head -n 1 || echo 'Not connected')"
+            printf '\n\033[1;36m=== Fixed SSH Server (Port 8022) ===\033[0m\n'
+            if nc -z -w 1 127.0.0.1 8022 2>/dev/null || pgrep dropbear >/dev/null 2>&1; then
+                printf '\033[1;32mStatus:\033[0m  RUNNING on port 8022\n'
+                printf '\033[1;33mWi-Fi:\033[0m   ssh %s@<device-ip> -p 8022\n' "${'$'}(whoami)"
+                printf '\033[1;33mUSB:\033[0m     adb forward tcp:8022 tcp:8022 && ssh %s@localhost -p 8022\n' "${'$'}(whoami)"
+            else
+                printf '\033[1;31mStatus:\033[0m  STOPPED (Start via top-bar Bug icon or run: dropbear -R -p 8022 -E &)\n'
+            fi
+            printf '\n\033[1;36m=== Sockets & Permissions ===\033[0m\n'
+            ls -ld /tmp /run/t4a 2>/dev/null
+            """.trimIndent() + "\n"
+        )
+        try {
+            Os.chmod(t4aDebugScript.absolutePath, 0b111_101_101)
+        } catch (_: Exception) {}
 
         val userHome = File(rootfsDir, "home/$username")
         if (!userHome.exists()) return
