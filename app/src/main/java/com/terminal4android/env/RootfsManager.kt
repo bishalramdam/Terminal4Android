@@ -128,11 +128,9 @@ class RootfsManager(private val context: Context) {
         val sshDir = File(rootfsDir, "etc/ssh")
         sshDir.mkdirs()
         val sshdConfig = File(sshDir, "sshd_config")
-        if (!sshdConfig.exists()) {
-            sshdConfig.writeText(
-                "Port 8022\nPasswordAuthentication yes\nPermitRootLogin yes\nPubkeyAuthentication yes\nPrintMotd no\nSubsystem sftp /usr/lib/ssh/sftp-server\n"
-            )
-        }
+        sshdConfig.writeText(
+            "Port 8022\nPasswordAuthentication yes\nPermitRootLogin yes\nPubkeyAuthentication yes\nPrintMotd no\nSetEnv PATH=/home/$username/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nSubsystem sftp /usr/lib/ssh/sftp-server\n"
+        )
 
         // Create placeholder /usr/local/bin/sudo target so proot -b binds cleanly onto it
         val sudoMountPoint = File(rootfsDir, "usr/local/bin/sudo")
