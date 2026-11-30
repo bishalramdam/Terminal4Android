@@ -113,6 +113,8 @@ class TerminalBuffer(
     var cursorVisible: Boolean = true
     var applicationCursorKeys: Boolean = false
     var bracketedPasteMode: Boolean = false
+    var mouseTracking: Boolean = false
+    var mouseTrackingSgr: Boolean = false
     private var pendingWrap: Boolean = false
 
     private var scrollTop: Int = 0
@@ -306,8 +308,8 @@ class TerminalBuffer(
         val n = min(count, b - t + 1)
         val screen = activeScreen
         for (i in 0 until n) {
-            if (!usingAltScreen && t == 0) {
-                pushScrollbackRow(screen[0])
+            if (!usingAltScreen && t <= 1) {
+                pushScrollbackRow(screen[t])
             }
             val recycled = screen[t]
             for (r in t until b) {
@@ -445,6 +447,8 @@ class TerminalBuffer(
             cursorCol = 0
         } else {
             usingAltScreen = false
+            mouseTracking = false
+            mouseTrackingSgr = false
             cursorRow = altSavedRow.coerceIn(0, rows - 1)
             cursorCol = altSavedCol.coerceIn(0, cols - 1)
         }
@@ -463,6 +467,8 @@ class TerminalBuffer(
     @Synchronized
     fun resetFull() {
         usingAltScreen = false
+        mouseTracking = false
+        mouseTrackingSgr = false
         for (r in 0 until rows) {
             primaryScreen[r].clear()
             altScreen[r].clear()

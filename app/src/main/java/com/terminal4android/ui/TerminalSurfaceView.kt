@@ -242,18 +242,51 @@ class TerminalSurfaceView(context: Context) : View(context) {
         ): Boolean {
             if (isSelecting) return false
             val active = session ?: return false
-            if (active.buffer.usingAltScreen) return false
 
             hideCursorPill()
             triggerScrollbar()
 
             scrollAccumulatorPx += distanceY
             val rowDelta = (scrollAccumulatorPx / lineHeight).toInt()
-            if (rowDelta != 0) {
-                scrollAccumulatorPx -= rowDelta * lineHeight
-                scrollOffsetRows = (scrollOffsetRows - rowDelta).coerceIn(0, active.buffer.scrollbackSize)
-                invalidate()
+            if (rowDelta == 0) return true
+            scrollAccumulatorPx -= rowDelta * lineHeight
+
+            if (active.buffer.usingAltScreen) {
+                val grid = screenPosToGrid(e2.x, e2.y)
+                val col1Based = (grid.col + 1).coerceIn(1, active.buffer.cols)
+                val row1Based = (grid.vRow + 1).coerceIn(1, active.buffer.rows)
+                val count = kotlin.math.abs(rowDelta)
+                val isScrollUp = rowDelta < 0 // dragging downward = scroll up
+
+                if (active.buffer.mouseTracking) {
+                    val code = if (isScrollUp) 64 else 65
+                    val seq = if (active.buffer.mouseTrackingSgr) {
+                        "\u001B[<$code;$col1Based;${row1Based}M"
+                    } else {
+                        "\u001B[M" + (32 + code).toChar() + (32 + col1Based).toChar() + (32 + row1Based).toChar()
+                    }
+                    val bytes = seq.toByteArray(Charsets.US_ASCII)
+                    repeat(count) {
+                        active.write(bytes)
+                    }
+                } else {
+                    // Alternate scroll mode (like iTerm2 / Alacritty):
+                    // Translate scroll into Up / Down arrow keys
+                    val keySeq = if (isScrollUp) {
+                        if (active.buffer.applicationCursorKeys) "\u001BOA" else "\u001B[A"
+                    } else {
+                        if (active.buffer.applicationCursorKeys) "\u001BOB" else "\u001B[B"
+                    }
+                    val bytes = keySeq.toByteArray(Charsets.US_ASCII)
+                    repeat(count) {
+                        active.write(bytes)
+                    }
+                }
+                return true
             }
+
+            scrollOffsetRows = (scrollOffsetRows - rowDelta).coerceIn(0, active.buffer.scrollbackSize)
+            invalidate()
             return true
         }
 
@@ -265,7 +298,37 @@ class TerminalSurfaceView(context: Context) : View(context) {
         ): Boolean {
             if (isSelecting) return false
             val active = session ?: return false
-            if (active.buffer.usingAltScreen) return false
+            if (active.buffer.usingAltScreen) {
+                val isScrollUp = velocityY > 0
+                val steps = (kotlin.math.abs(velocityY) / 350f).toInt().coerceIn(1, 6)
+                val grid = screenPosToGrid(e2.x, e2.y)
+                val col1Based = (grid.col + 1).coerceIn(1, active.buffer.cols)
+                val row1Based = (grid.vRow + 1).coerceIn(1, active.buffer.rows)
+
+                if (active.buffer.mouseTracking) {
+                    val code = if (isScrollUp) 64 else 65
+                    val seq = if (active.buffer.mouseTrackingSgr) {
+                        "\u001B[<$code;$col1Based;${row1Based}M"
+                    } else {
+                        "\u001B[M" + (32 + code).toChar() + (32 + col1Based).toChar() + (32 + row1Based).toChar()
+                    }
+                    val bytes = seq.toByteArray(Charsets.US_ASCII)
+                    repeat(steps) {
+                        active.write(bytes)
+                    }
+                } else {
+                    val keySeq = if (isScrollUp) {
+                        if (active.buffer.applicationCursorKeys) "\u001BOA" else "\u001B[A"
+                    } else {
+                        if (active.buffer.applicationCursorKeys) "\u001BOB" else "\u001B[B"
+                    }
+                    val bytes = keySeq.toByteArray(Charsets.US_ASCII)
+                    repeat(steps) {
+                        active.write(bytes)
+                    }
+                }
+                return true
+            }
 
             hideCursorPill()
             triggerScrollbar()
@@ -1070,9 +1133,10 @@ class TerminalSurfaceView(context: Context) : View(context) {
                     }
                 }
 
-                // Check fast scrollbar grab on extreme right edge
+                // Check fast scrollbar grab on extreme right edge (scaled for touch targets)
                 val sbSize = session?.buffer?.scrollbackSize ?: 0
-                if (sbSize > 0 && event.x >= width - 28f) {
+                val scrollbarHitWidth = 24f * resources.displayMetrics.density
+                if (sbSize > 0 && event.x >= width - scrollbarHitWidth) {
                     dragMode = DragMode.FAST_SCROLL
                     triggerScrollbar()
                     parent?.requestDisallowInterceptTouchEvent(true)

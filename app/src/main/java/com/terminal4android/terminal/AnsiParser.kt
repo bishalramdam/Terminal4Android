@@ -19,7 +19,7 @@ class AnsiParser(
     private var state = State.GROUND
     private val csiParams = StringBuilder()
     private var csiPrivatePrefix: Char = '\u0000'
-    private val oscBuffer = StringBuilder()
+    private val oscBytes = java.io.ByteArrayOutputStream(256)
 
     // UTF-8 incremental decoder state
     private var utf8CodePoint = 0
@@ -124,7 +124,7 @@ class AnsiParser(
                 state = State.CSI_ENTRY
             }
             ']' -> {
-                oscBuffer.clear()
+                oscBytes.reset()
                 state = State.OSC_STRING
             }
             '7' -> {
@@ -189,15 +189,19 @@ class AnsiParser(
             }
             0x1B -> state = State.OSC_ESCAPE
             else -> {
-                if (oscBuffer.length < 512 && b >= 0x20) {
-                    oscBuffer.append(b.toChar())
+                if (oscBytes.size() < 1024 && (b >= 0x20 || b == 0x09)) {
+                    oscBytes.write(b)
                 }
             }
         }
     }
 
     private fun finishOsc() {
-        val text = oscBuffer.toString()
+        val text = try {
+            oscBytes.toString("UTF-8")
+        } catch (_: Exception) {
+            oscBytes.toString()
+        }
         val semi = text.indexOf(';')
         if (semi > 0) {
             val code = text.substring(0, semi)
@@ -224,6 +228,8 @@ class AnsiParser(
                         1 -> buffer.applicationCursorKeys = enable
                         25 -> buffer.cursorVisible = enable
                         47, 1047, 1049 -> buffer.setUseAltScreen(enable)
+                        1000, 1002, 1003 -> buffer.mouseTracking = enable
+                        1006, 1015 -> buffer.mouseTrackingSgr = enable
                         2004 -> buffer.bracketedPasteMode = enable
                     }
                 }

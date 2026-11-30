@@ -74,9 +74,11 @@ class RootfsManager(private val context: Context) {
         runDir.mkdirs()
         File(rootfsDir, "run/t4a").mkdirs()
         File(rootfsDir, "usr/local/bin").mkdirs()
-        File(rootfsDir, "tmp").mkdirs()
+        val tmpDir = File(rootfsDir, "tmp")
+        tmpDir.mkdirs()
         try {
-            Os.chmod(File(rootfsDir, "tmp").absolutePath, 0b111_111_111)
+            // 01777 (drwxrwxrwt) with sticky bit 't'
+            Os.chmod(tmpDir.absolutePath, 0b001_111_111_111)
         } catch (_: Exception) {
         }
 
@@ -201,6 +203,14 @@ class RootfsManager(private val context: Context) {
     }
 
     fun ensureUserShellConfig(username: String) {
+        val tmpDir = File(rootfsDir, "tmp")
+        tmpDir.mkdirs()
+        try {
+            // Ensure /tmp is always 01777 (drwxrwxrwt) with sticky bit 't'
+            Os.chmod(tmpDir.absolutePath, 0b001_111_111_111)
+        } catch (_: Exception) {
+        }
+
         val userHome = File(rootfsDir, "home/$username")
         if (!userHome.exists()) return
         File(userHome, ".local/bin").mkdirs()
