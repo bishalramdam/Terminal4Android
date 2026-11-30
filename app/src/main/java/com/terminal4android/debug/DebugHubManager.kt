@@ -121,6 +121,13 @@ object DebugHubManager {
                 arrayOf("/usr/sbin/dropbear", "-R", "-p", port.toString(), "-B", "-e", "-E")
             }
 
+            val storageBindings = com.terminal4android.storage.StorageMountManager.getProotBindings(
+                context = context,
+                rootfsDir = rootfsDir,
+                username = "bishal",
+                asRoot = false
+            )
+
             val cmd = arrayOf(
                 prootBin,
                 "--link2symlink",
@@ -129,7 +136,7 @@ object DebugHubManager {
                 "-b", "/dev",
                 "-b", "/proc",
                 "-b", "/sys"
-            ) + serverArgs
+            ) + storageBindings + serverArgs
 
             val env = arrayOf(
                 "PROOT_LOADER=$loaderBin",

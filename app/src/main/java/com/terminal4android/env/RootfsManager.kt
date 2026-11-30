@@ -166,11 +166,115 @@ class RootfsManager(private val context: Context) {
             Os.chmod(t4aDebugScript.absolutePath, 0b111_101_101)
         } catch (_: Exception) {}
 
+        // Initialize scoped storage configuration
+        com.terminal4android.storage.StorageMountManager.loadMounts(rootfsDir)
+
+        val t4aStorageScript = File(rootfsDir, "usr/local/bin/t4a-storage")
+        t4aStorageScript.writeText(
+            """
+            #!/usr/bin/python3
+            import sys, json, os
+
+            config_path = "/etc/t4a/storage_mounts.json"
+            if not os.path.exists(config_path):
+                print("Configuration file /etc/t4a/storage_mounts.json not found.")
+                sys.exit(1)
+
+            with open(config_path, "r") as f:
+                mounts = json.load(f)
+
+            cmd = sys.argv[1].lower() if len(sys.argv) > 1 else "list"
+
+            if cmd in ["list", "status"]:
+                print("\033[1;36m=== Scoped Storage Mounts ===\033[0m")
+                hdr_status = "STATUS"
+                hdr_id = "ID"
+                hdr_guest = "GUEST PATH"
+                hdr_host = "PHONE STORAGE PATH"
+                print(f"{hdr_status:<12} {hdr_id:<14} {hdr_guest:<22} {hdr_host}")
+                print("-" * 75)
+                for m in mounts:
+                    status = "\033[1;32mENABLED \033[0m" if m.get("enabled") else "\033[1;31mDISABLED\033[0m"
+                    guest = "~/{}".format(m.get("guestSubpath", ""))
+                    mid = m.get("id", "")
+                    host = m.get("hostPath", "")
+                    print(f"{status}   {mid:<14} {guest:<22} {host}")
+                print("\n\033[2mToggle via: t4a-storage enable <id> | t4a-storage disable <id>\033[0m")
+            elif cmd in ["enable", "disable"]:
+                if len(sys.argv) < 3:
+                    print("Usage: t4a-storage enable|disable <id|all>")
+                    sys.exit(1)
+                target = sys.argv[2].lower()
+                enable = (cmd == "enable")
+                updated = False
+                for m in mounts:
+                    if target == "all" or m.get("id", "").lower() == target or m.get("name", "").lower() == target:
+                        m["enabled"] = enable
+                        updated = True
+                        state = "Enabled" if enable else "Disabled"
+                        name = m.get("name", "")
+                        sub = m.get("guestSubpath", "")
+                        print(f"\033[1;32m[✓]\033[0m {state} {name} -> ~/{sub}")
+                if updated:
+                    with open(config_path, "w") as f:
+                        json.dump(mounts, f, indent=2)
+                    print("\033[1;33m[*] Changes saved. Please open a new tab to apply mounts.\033[0m")
+                else:
+                    print(f"\033[1;31m[!] Mount '{target}' not found.\033[0m Run 't4a-storage list' for valid IDs.")
+            elif cmd == "add":
+                if len(sys.argv) < 4:
+                    print("Usage: t4a-storage add <name> <phone_host_path>")
+                    sys.exit(1)
+                name = sys.argv[2]
+                host_path = sys.argv[3]
+                mid = name.lower().replace(" ", "_")
+                guest_sub = f"storage/{mid}"
+                mounts.append({
+                    "id": mid,
+                    "name": name,
+                    "hostPath": host_path,
+                    "guestSubpath": guest_sub,
+                    "enabled": True,
+                    "isPreset": False
+                })
+                with open(config_path, "w") as f:
+                    json.dump(mounts, f, indent=2)
+                print(f"\033[1;32m[✓]\033[0m Added custom mount '{name}': {host_path} -> ~/{guest_sub}")
+                print("\033[1;33m[*] Please open a new tab to mount the new folder.\033[0m")
+            elif cmd == "remove":
+                if len(sys.argv) < 3:
+                    print("Usage: t4a-storage remove <id>")
+                    sys.exit(1)
+                target = sys.argv[2].lower()
+                orig = len(mounts)
+                mounts = [m for m in mounts if m.get("id", "").lower() != target or m.get("isPreset", True)]
+                if len(mounts) < orig:
+                    with open(config_path, "w") as f:
+                        json.dump(mounts, f, indent=2)
+                    print(f"\033[1;32m[✓]\033[0m Removed custom mount '{target}'.")
+                else:
+                    print(f"\033[1;31m[!] Custom mount '{target}' not found (preset folders cannot be removed, only disabled).\033[0m")
+            else:
+                print("\033[1;36m=== Terminal4Android Storage Access Manager ===\033[0m")
+                print("Commands:")
+                print("  t4a-storage list               List all mounts & status")
+                print("  t4a-storage enable <id|all>    Enable access to a folder (e.g. downloads, documents)")
+                print("  t4a-storage disable <id|all>   Disable access to a folder")
+                print("  t4a-storage add <name> <path>  Map a custom phone folder")
+                print("  t4a-storage remove <id>        Remove a custom mapped folder")
+            """.trimIndent() + "\n"
+        )
+        try {
+            Os.chmod(t4aStorageScript.absolutePath, 0b111_101_101)
+        } catch (_: Exception) {}
+
         val userHome = File(rootfsDir, "home/$username").apply { mkdirs() }
         File(userHome, "projects").mkdirs()
+        File(userHome, "storage").mkdirs()
         File(userHome, ".local/bin").mkdirs()
         File(userHome, "bin").mkdirs()
         val rootHome = File(rootfsDir, "root").apply { mkdirs() }
+        File(rootHome, "storage").mkdirs()
         File(rootHome, ".local/bin").mkdirs()
         File(rootHome, "bin").mkdirs()
 
@@ -349,6 +453,16 @@ class RootfsManager(private val context: Context) {
         args.add("${runDir.absolutePath}:/run/t4a")
         args.add("-b")
         args.add("$sudoBin:/usr/local/bin/sudo")
+
+        // Scoped phone storage mounts
+        val storageBindings = com.terminal4android.storage.StorageMountManager.getProotBindings(
+            context = context,
+            rootfsDir = rootfsDir,
+            username = username,
+            asRoot = asRoot
+        )
+        args.addAll(storageBindings)
+
         args.addAll(cmdArgs)
 
         val homeInside = if (asRoot) "/root" else "/home/$username"

@@ -58,6 +58,7 @@ import com.terminal4android.env.RootfsManager
 fun DebugDialog(
     rootfsManager: RootfsManager,
     username: String,
+    onOpenStorage: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -384,6 +385,35 @@ fun DebugDialog(
                             fontSize = 10.sp,
                             color = Color(0xFFD4D4D8)
                         )
+                    }
+                }
+
+                HorizontalDivider(color = Color(0xFF3F3F46))
+
+                // SECTION 5: Scoped Storage Manager
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                        Text(
+                            "Scoped Storage Manager",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            color = Color(0xFFF0F0F3)
+                        )
+                        Text(
+                            "Granularly mount phone folders (Downloads, Documents, custom) into ~/storage/",
+                            fontSize = 10.5.sp,
+                            color = Color(0xFFA0A0AB)
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenStorage,
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text("Configure", fontSize = 11.sp)
                     }
                 }
             }

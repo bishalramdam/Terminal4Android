@@ -14,7 +14,7 @@ class CommandHistoryStore(private val storageDir: File) {
     private val entries = ArrayDeque<String>()
 
     private val builtInCommands = listOf(
-        "t4a-debug", "sudo ", "sudo whoami", "sudo apk update", "sudo apk add ", "sudo -s", "sudo -i", "sudo -k",
+        "t4a-storage", "t4a-debug", "sudo ", "sudo whoami", "sudo apk update", "sudo apk add ", "sudo -s", "sudo -i", "sudo -k",
         "apk search ", "sysinfo", "help", "ls -la", "cd ", "pwd", "cat ", "grep ", "find ",
         "mkdir ", "cp ", "mv ", "rm ", "chmod ", "df -h", "ps -ef", "top",
         "uname -a", "whoami", "id", "env", "clear", "sdcard", "ping -c 4 "

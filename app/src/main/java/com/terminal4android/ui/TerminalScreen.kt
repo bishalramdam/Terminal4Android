@@ -103,6 +103,7 @@ fun TerminalScreen(service: TerminalService) {
     var showHistoryDialog by remember { mutableStateOf(false) }
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showDebugDialog by remember { mutableStateOf(false) }
+    var showStorageDialog by remember { mutableStateOf(false) }
     var measuredRows by remember { mutableIntStateOf(24) }
     var measuredCols by remember { mutableIntStateOf(44) }
 
@@ -305,6 +306,7 @@ fun TerminalScreen(service: TerminalService) {
     if (showSettingsDialog) {
         SettingsDialog(
             service = service,
+            onOpenStorage = { showStorageDialog = true },
             onDismiss = { showSettingsDialog = false }
         )
     }
@@ -313,7 +315,15 @@ fun TerminalScreen(service: TerminalService) {
         DebugDialog(
             rootfsManager = service.rootfsManager,
             username = service.authManager.getUsername(),
+            onOpenStorage = { showStorageDialog = true },
             onDismiss = { showDebugDialog = false }
+        )
+    }
+
+    if (showStorageDialog) {
+        StorageDialog(
+            rootfsManager = service.rootfsManager,
+            onDismiss = { showStorageDialog = false }
         )
     }
 }
