@@ -105,11 +105,21 @@ object DebugHubManager {
             val rootfsDir = rootfsManager.rootfsDir
             val dropbearDir = File(rootfsDir, "etc/dropbear")
             dropbearDir.mkdirs()
+            File(rootfsDir, "etc/ssh").mkdirs()
+            File(rootfsDir, "dev/pts").mkdirs()
+            File(rootfsDir, "dev/shm").mkdirs()
 
             val nativeDir = context.applicationInfo.nativeLibraryDir
             val prootBin = File(nativeDir, "libproot.so").absolutePath
             val loaderBin = File(nativeDir, "libproot-loader.so").absolutePath
             val loader32Bin = File(nativeDir, "libproot-loader32.so").absolutePath
+
+            val hasSshd = File(rootfsDir, "usr/sbin/sshd").exists()
+            val serverArgs = if (hasSshd) {
+                arrayOf("/usr/sbin/sshd", "-D", "-e")
+            } else {
+                arrayOf("/usr/sbin/dropbear", "-R", "-p", port.toString(), "-B", "-e", "-E")
+            }
 
             val cmd = arrayOf(
                 prootBin,
@@ -118,9 +128,8 @@ object DebugHubManager {
                 "-0",
                 "-b", "/dev",
                 "-b", "/proc",
-                "-b", "/sys",
-                "/usr/sbin/dropbear", "-R", "-p", port.toString(), "-B", "-e", "-E"
-            )
+                "-b", "/sys"
+            ) + serverArgs
 
             val env = arrayOf(
                 "PROOT_LOADER=$loaderBin",
@@ -152,7 +161,7 @@ object DebugHubManager {
                 "-b", "/dev",
                 "-b", "/proc",
                 "-b", "/sys",
-                "/bin/sh", "-c", "killall dropbear 2>/dev/null || pkill dropbear 2>/dev/null"
+                "/bin/sh", "-c", "killall sshd 2>/dev/null || pkill sshd 2>/dev/null; killall dropbear 2>/dev/null || pkill dropbear 2>/dev/null"
             )
             val env = arrayOf(
                 "PROOT_LOADER=$loaderBin",

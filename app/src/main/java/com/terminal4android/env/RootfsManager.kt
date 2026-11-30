@@ -124,6 +124,16 @@ class RootfsManager(private val context: Context) {
             "export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH\"\n"
         )
 
+        // Ensure OpenSSH server configuration is in place for fixed port 8022
+        val sshDir = File(rootfsDir, "etc/ssh")
+        sshDir.mkdirs()
+        val sshdConfig = File(sshDir, "sshd_config")
+        if (!sshdConfig.exists()) {
+            sshdConfig.writeText(
+                "Port 8022\nPasswordAuthentication yes\nPermitRootLogin yes\nPubkeyAuthentication yes\nPrintMotd no\nSubsystem sftp /usr/lib/ssh/sftp-server\n"
+            )
+        }
+
         // Create placeholder /usr/local/bin/sudo target so proot -b binds cleanly onto it
         val sudoMountPoint = File(rootfsDir, "usr/local/bin/sudo")
         if (!sudoMountPoint.exists()) {
@@ -143,7 +153,7 @@ class RootfsManager(private val context: Context) {
             printf '\033[1;32mHost:\033[0m   %s | \033[1;32mArch:\033[0m %s | \033[1;32mUser:\033[0m %s\n' "${'$'}(hostname 2>/dev/null)" "${'$'}(uname -m)" "${'$'}(whoami)"
             printf '\033[1;32mIP:\033[0m     %s\n' "${'$'}(ip -4 addr show 2>/dev/null | grep -E 'inet ' | grep -v '127.0.0.1' | awk '{print ${'$'}2}' | cut -d/ -f1 | head -n 1 || echo 'Not connected')"
             printf '\n\033[1;36m=== Fixed SSH Server (Port 8022) ===\033[0m\n'
-            if nc -z -w 1 127.0.0.1 8022 2>/dev/null || pgrep dropbear >/dev/null 2>&1; then
+            if nc -z -w 1 127.0.0.1 8022 2>/dev/null || pgrep sshd >/dev/null 2>&1 || pgrep dropbear >/dev/null 2>&1; then
                 printf '\033[1;32mStatus:\033[0m  RUNNING on port 8022\n'
                 printf '\033[1;33mWi-Fi:\033[0m   ssh %s@<device-ip> -p 8022\n' "${'$'}(whoami)"
                 printf '\033[1;33mUSB:\033[0m     adb forward tcp:8022 tcp:8022 && ssh %s@localhost -p 8022\n' "${'$'}(whoami)"
@@ -264,7 +274,7 @@ class RootfsManager(private val context: Context) {
             printf '\033[1;32mHost:\033[0m   %s | \033[1;32mArch:\033[0m %s | \033[1;32mUser:\033[0m %s\n' "${'$'}(hostname 2>/dev/null)" "${'$'}(uname -m)" "${'$'}(whoami)"
             printf '\033[1;32mIP:\033[0m     %s\n' "${'$'}(ip -4 addr show 2>/dev/null | grep -E 'inet ' | grep -v '127.0.0.1' | awk '{print ${'$'}2}' | cut -d/ -f1 | head -n 1 || echo 'Not connected')"
             printf '\n\033[1;36m=== Fixed SSH Server (Port 8022) ===\033[0m\n'
-            if nc -z -w 1 127.0.0.1 8022 2>/dev/null || pgrep dropbear >/dev/null 2>&1; then
+            if nc -z -w 1 127.0.0.1 8022 2>/dev/null || pgrep sshd >/dev/null 2>&1 || pgrep dropbear >/dev/null 2>&1; then
                 printf '\033[1;32mStatus:\033[0m  RUNNING on port 8022\n'
                 printf '\033[1;33mWi-Fi:\033[0m   ssh %s@<device-ip> -p 8022\n' "${'$'}(whoami)"
                 printf '\033[1;33mUSB:\033[0m     adb forward tcp:8022 tcp:8022 && ssh %s@localhost -p 8022\n' "${'$'}(whoami)"
