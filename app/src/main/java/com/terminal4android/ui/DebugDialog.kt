@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -52,19 +53,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.terminal4android.debug.DebugHubManager
+import com.terminal4android.distro.DistroType
 import com.terminal4android.env.RootfsManager
 
 @Composable
 fun DebugDialog(
     rootfsManager: RootfsManager,
     username: String,
+    onOpenDistro: () -> Unit = {},
     onOpenStorage: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val wifiIp by DebugHubManager.wifiIp.collectAsState()
     val wirelessAdbPort by DebugHubManager.wirelessAdbPort.collectAsState()
-    val isSshRunning by DebugHubManager.isSshRunning.collectAsState()
+    val isAlpineSshRunning by DebugHubManager.isAlpineSshRunning.collectAsState()
+    val isDebianSshRunning by DebugHubManager.isDebianSshRunning.collectAsState()
+    val installedDistros = remember { rootfsManager.getInstalledDistros() }
 
     var manualPort by remember { mutableStateOf("") }
     var showLogs by remember { mutableStateOf(false) }
@@ -73,8 +78,6 @@ fun DebugDialog(
 
     val effectivePort = wirelessAdbPort?.toString() ?: manualPort.ifBlank { "38733" }
     val adbConnectCmd = if (wifiIp != null) "adb connect $wifiIp:$effectivePort" else "adb connect <device-ip>:$effectivePort"
-    val sshConnectCmd = if (wifiIp != null) "ssh $username@$wifiIp -p 8022" else "ssh $username@<device-ip> -p 8022"
-    val sshUsbCmd = "adb forward tcp:8022 tcp:8022 && ssh $username@localhost -p 8022"
 
     LaunchedEffect(Unit) {
         DebugHubManager.refreshState(context)
@@ -123,6 +126,15 @@ fun DebugDialog(
                     fontSize = 11.sp,
                     color = Color(0xFFA0A0AB)
                 )
+
+                OutlinedButton(
+                    onClick = onOpenDistro,
+                    modifier = Modifier.fillMaxWidth().height(32.dp)
+                ) {
+                    Icon(Icons.Default.Layers, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Manage Linux Distros (Alpine / Debian)", fontSize = 11.sp)
+                }
 
                 HorizontalDivider(color = Color(0xFF3F3F46))
 
@@ -237,49 +249,21 @@ fun DebugDialog(
 
                 HorizontalDivider(color = Color(0xFF3F3F46))
 
-                // SECTION 3: Fixed-Port SSH Server (Port 8022)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text(
-                            "Fixed-Port SSH Server",
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp,
-                            color = Color(0xFFF0F0F3)
-                        )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isSshRunning) Color(0xFF9ECE6A) else Color(0xFF71717A))
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                if (isSshRunning) "Active on Port 8022" else "Stopped (Port 8022)",
-                                fontSize = 11.sp,
-                                color = if (isSshRunning) Color(0xFF9ECE6A) else Color(0xFFA0A0AB)
-                            )
-                        }
-                    }
+                // SECTION 3: SSH Server Controls (Per-Distro Dedicated Ports)
+                Text(
+                    "SSH Server Controls",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    color = Color(0xFFF0F0F3)
+                )
 
-                    OutlinedButton(
-                        onClick = {
-                            DebugHubManager.toggleSshServer(context, rootfsManager) { running ->
-                                val msg = if (running) "SSH server started on port 8022" else "SSH server stopped"
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            }
-                        },
-                        modifier = Modifier.height(32.dp)
-                    ) {
-                        Text(if (isSshRunning) "Stop SSH" else "Start SSH", fontSize = 11.sp)
-                    }
-                }
+                installedDistros.forEach { distro ->
+                    val isRunning = if (distro == DistroType.DEBIAN) isDebianSshRunning else isAlpineSshRunning
+                    val distroUser = java.io.File(rootfsManager.getRootfsDir(distro), "home").listFiles()?.firstOrNull { it.isDirectory }?.name ?: username
+                    val port = distro.defaultPort
+                    val distroSshWifi = if (wifiIp != null) "ssh $distroUser@$wifiIp -p $port" else "ssh $distroUser@<device-ip> -p $port"
+                    val distroSshUsb = "adb forward tcp:$port tcp:$port && ssh $distroUser@localhost -p $port"
 
-                if (isSshRunning) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -288,52 +272,95 @@ fun DebugDialog(
                             .padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Connect via Wi-Fi (Fixed Port 8022):", fontSize = 11.sp, color = Color(0xFFA0A0AB))
-                        Text(
-                            sshConnectCmd,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            color = Color(0xFF7AA2F7),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xFF1A1B1E))
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                        )
-                        Button(
-                            onClick = { copyToClipboard(context, sshConnectCmd, "SSH command copied!") },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3F3F46)),
-                            modifier = Modifier.fillMaxWidth().height(30.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Copy Wi-Fi SSH Command", fontSize = 10.sp, color = Color(0xFFF0F0F3))
+                            Column {
+                                Text(
+                                    "${distro.displayName} SSH",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 12.sp,
+                                    color = Color(0xFFF0F0F3)
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(if (isRunning) Color(0xFF9ECE6A) else Color(0xFF71717A))
+                                    )
+                                    Spacer(Modifier.width(5.dp))
+                                    Text(
+                                        if (isRunning) "Active on Port $port" else "Stopped (Port $port)",
+                                        fontSize = 11.sp,
+                                        color = if (isRunning) Color(0xFF9ECE6A) else Color(0xFFA0A0AB)
+                                    )
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    DebugHubManager.toggleSshServer(context, rootfsManager, distro) { running ->
+                                        val msg = if (running) "${distro.displayName} SSH started on port $port" else "${distro.displayName} SSH stopped"
+                                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Text(if (isRunning) "Stop SSH" else "Start SSH", fontSize = 11.sp)
+                            }
                         }
 
-                        Spacer(Modifier.height(4.dp))
-                        Text("Connect via USB (Forwarded):", fontSize = 11.sp, color = Color(0xFFA0A0AB))
-                        Text(
-                            sshUsbCmd,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            color = Color(0xFFBB9AF7),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(Color(0xFF1A1B1E))
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
-                        )
-                        Button(
-                            onClick = { copyToClipboard(context, sshUsbCmd, "USB SSH command copied!") },
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3F3F46)),
-                            modifier = Modifier.fillMaxWidth().height(30.dp)
-                        ) {
-                            Text("Copy USB SSH Command", fontSize = 10.sp, color = Color(0xFFF0F0F3))
-                        }
+                        if (isRunning) {
+                            Text("Connect via Wi-Fi (Port $port):", fontSize = 10.sp, color = Color(0xFFA0A0AB))
+                            Text(
+                                distroSshWifi,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp,
+                                color = Color(0xFF7AA2F7),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF1A1B1E))
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                            Button(
+                                onClick = { copyToClipboard(context, distroSshWifi, "Wi-Fi SSH command copied!") },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3F3F46)),
+                                modifier = Modifier.fillMaxWidth().height(28.dp)
+                            ) {
+                                Text("Copy Wi-Fi SSH Command", fontSize = 10.sp, color = Color(0xFFF0F0F3))
+                            }
 
-                        Text(
-                            "Auth: user '$username' (password: '$username', sudo password, or empty. Change anytime via 'passwd')",
-                            fontSize = 10.sp,
-                            color = Color(0xFF9ECE6A)
-                        )
+                            Spacer(Modifier.height(2.dp))
+                            Text("Connect via USB Forwarding:", fontSize = 10.sp, color = Color(0xFFA0A0AB))
+                            Text(
+                                distroSshUsb,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp,
+                                color = Color(0xFFBB9AF7),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(Color(0xFF1A1B1E))
+                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                            Button(
+                                onClick = { copyToClipboard(context, distroSshUsb, "USB SSH command copied!") },
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF3F3F46)),
+                                modifier = Modifier.fillMaxWidth().height(28.dp)
+                            ) {
+                                Text("Copy USB SSH Command", fontSize = 10.sp, color = Color(0xFFF0F0F3))
+                            }
+
+                            Text(
+                                "Auth: user '$distroUser' (password or sudo password)",
+                                fontSize = 9.5.sp,
+                                color = Color(0xFF9ECE6A)
+                            )
+                        }
                     }
                 }
 

@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.terminal4android.distro.DistroType
 import com.terminal4android.env.RootfsManager
 import com.terminal4android.storage.StorageMount
 import com.terminal4android.storage.StorageMountManager
@@ -34,12 +35,15 @@ import com.terminal4android.storage.StorageMountManager
 @Composable
 fun StorageDialog(
     rootfsManager: RootfsManager,
+    initialDistro: DistroType = rootfsManager.activeDistro,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    val rootfsDir = rootfsManager.rootfsDir
+    val installedDistros = remember { rootfsManager.getInstalledDistros() }
+    var selectedDistro by remember { mutableStateOf(initialDistro) }
+    val rootfsDir = rootfsManager.getRootfsDir(selectedDistro)
 
-    var mounts by remember { mutableStateOf(StorageMountManager.loadMounts(rootfsDir)) }
+    var mounts by remember(selectedDistro) { mutableStateOf(StorageMountManager.loadMounts(rootfsDir)) }
     var hasPermission by remember { mutableStateOf(StorageMountManager.hasStoragePermission(context)) }
 
     var customName by remember { mutableStateOf("") }
@@ -75,11 +79,23 @@ fun StorageDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    "Control which phone folders are mounted inside your terminal (at ~/storage/...). Untoggled folders cannot be accessed by scripts or apps.",
+                    "Control which phone folders are mounted inside ${selectedDistro.displayName} (at ~/storage/...). Untoggled folders cannot be accessed by scripts or apps.",
                     fontSize = 11.5.sp,
                     color = Color(0xFFA0A0AB),
                     lineHeight = 16.sp
                 )
+
+                if (installedDistros.size > 1) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        installedDistros.forEach { d ->
+                            FilterChip(
+                                selected = selectedDistro == d,
+                                onClick = { selectedDistro = d },
+                                label = { Text(d.displayName, fontSize = 11.sp) }
+                            )
+                        }
+                    }
+                }
 
                 // Permission Banner Card
                 val permBg = if (hasPermission) Color(0xFF1B2B1E) else Color(0xFF332514)

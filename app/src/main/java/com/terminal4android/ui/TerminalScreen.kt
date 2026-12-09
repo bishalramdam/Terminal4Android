@@ -39,16 +39,22 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import com.terminal4android.distro.DistroType
+import com.terminal4android.env.RootfsManager
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -104,6 +110,7 @@ fun TerminalScreen(service: TerminalService) {
     var showSettingsDialog by remember { mutableStateOf(false) }
     var showDebugDialog by remember { mutableStateOf(false) }
     var showStorageDialog by remember { mutableStateOf(false) }
+    var showDistroDialog by remember { mutableStateOf(false) }
     var measuredRows by remember { mutableIntStateOf(24) }
     var measuredCols by remember { mutableIntStateOf(44) }
 
@@ -125,7 +132,10 @@ fun TerminalScreen(service: TerminalService) {
     }
 
     // Recompute live suggestions whenever terminal frame updates
-    val historyStore = remember(service) { service.getHistoryStore() }
+    val currentDistro = activeSession?.distro ?: service.rootfsManager.activeDistro
+    val historyStore = remember(activeSession?.id, currentDistro) {
+        activeSession?.historyStore ?: service.getHistoryStore(currentDistro)
+    }
     val promptState = remember(frameVersion, activeSession?.id) {
         activeSession?.currentPromptState()
     }
@@ -157,9 +167,10 @@ fun TerminalScreen(service: TerminalService) {
                 theme = currentTheme,
                 sessions = sessions,
                 activeId = activeSession?.id,
+                rootfsManager = service.rootfsManager,
                 onSelect = { service.selectSession(it) },
                 onClose = { service.closeSession(it) },
-                onAdd = { service.createSession(measuredRows, measuredCols) },
+                onAdd = { distro -> service.createSession(measuredRows, measuredCols, distro) },
                 onClear = {
                     activeSession?.write(byteArrayOf(0x0C))
                     surfaceViewRef?.scrollToBottom()
@@ -177,6 +188,7 @@ fun TerminalScreen(service: TerminalService) {
                 onPaste = {
                     activeSession?.let { pasteClipboard(context, it) }
                 },
+                onOpenDistro = { showDistroDialog = true },
                 onOpenDebug = { showDebugDialog = true },
                 onOpenSettings = { showSettingsDialog = true }
             )
@@ -303,9 +315,25 @@ fun TerminalScreen(service: TerminalService) {
         )
     }
 
+    if (showDistroDialog) {
+        DistroDialog(
+            service = service,
+            onDismiss = { showDistroDialog = false },
+            onOpenDistroTab = { distro ->
+                service.createSession(measuredRows, measuredCols, distro)
+                showDistroDialog = false
+            }
+        )
+    }
+
     if (showSettingsDialog) {
         SettingsDialog(
             service = service,
+            distro = currentDistro,
+            onOpenDistro = {
+                showSettingsDialog = false
+                showDistroDialog = true
+            },
             onOpenStorage = { showStorageDialog = true },
             onDismiss = { showSettingsDialog = false }
         )
@@ -314,7 +342,11 @@ fun TerminalScreen(service: TerminalService) {
     if (showDebugDialog) {
         DebugDialog(
             rootfsManager = service.rootfsManager,
-            username = service.authManager.getUsername(),
+            username = service.authManager.getUsername(currentDistro),
+            onOpenDistro = {
+                showDebugDialog = false
+                showDistroDialog = true
+            },
             onOpenStorage = { showStorageDialog = true },
             onDismiss = { showDebugDialog = false }
         )
@@ -323,6 +355,7 @@ fun TerminalScreen(service: TerminalService) {
     if (showStorageDialog) {
         StorageDialog(
             rootfsManager = service.rootfsManager,
+            initialDistro = currentDistro,
             onDismiss = { showStorageDialog = false }
         )
     }
@@ -495,16 +528,20 @@ private fun SessionTabBar(
     theme: TerminalTheme,
     sessions: List<TerminalSession>,
     activeId: String?,
+    rootfsManager: RootfsManager,
     onSelect: (String) -> Unit,
     onClose: (String) -> Unit,
-    onAdd: () -> Unit,
+    onAdd: (DistroType) -> Unit,
     onClear: () -> Unit,
     onToggleTheme: () -> Unit,
     onCopyAll: () -> Unit,
     onPaste: () -> Unit,
+    onOpenDistro: () -> Unit,
     onOpenDebug: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    var showAddMenu by remember { mutableStateOf(false) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -531,6 +568,8 @@ private fun SessionTabBar(
                     val bg = if (selected) Color(theme.background) else Color(theme.chromeBackground)
                     val fg = if (selected) Color(theme.accent) else Color(theme.foreground).copy(alpha = 0.65f)
                     val dotColor = if (running) Color(0xFF9ECE6A) else Color(0xFFF7768E)
+                    val distroBadge = if (s.distro == DistroType.DEBIAN) "deb" else "alp"
+                    val distroColor = if (s.distro == DistroType.DEBIAN) Color(0xFFF7768E) else Color(0xFF7AA2F7)
 
                     Row(
                         modifier = Modifier
@@ -538,7 +577,7 @@ private fun SessionTabBar(
                             .clip(RoundedCornerShape(7.dp))
                             .background(bg)
                             .clickable { onSelect(s.id) }
-                            .padding(start = 8.dp, end = 6.dp),
+                            .padding(start = 6.dp, end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(
@@ -547,7 +586,21 @@ private fun SessionTabBar(
                                 .clip(CircleShape)
                                 .background(dotColor)
                         )
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Surface(
+                            shape = RoundedCornerShape(3.dp),
+                            color = distroColor.copy(alpha = 0.2f)
+                        ) {
+                            Text(
+                                text = distroBadge,
+                                color = distroColor,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 3.dp, vertical = 1.dp)
+                            )
+                        }
+                        Spacer(Modifier.width(4.dp))
                         Text(
                             text = "${idx + 1}:$title",
                             color = fg,
@@ -570,9 +623,45 @@ private fun SessionTabBar(
                 }
             }
 
-            IconButton(onClick = onAdd, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Default.Add, contentDescription = "New Tab", tint = Color(theme.foreground), modifier = Modifier.size(18.dp))
+            Box {
+                IconButton(
+                    onClick = {
+                        val currentInstalled = rootfsManager.getInstalledDistros()
+                        if (currentInstalled.size > 1) {
+                            showAddMenu = true
+                        } else {
+                            onAdd(currentInstalled.firstOrNull() ?: rootfsManager.activeDistro)
+                        }
+                    },
+                    modifier = Modifier.size(32.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "New Tab", tint = Color(theme.foreground), modifier = Modifier.size(18.dp))
+                }
+
+                if (showAddMenu) {
+                    DropdownMenu(
+                        expanded = showAddMenu,
+                        onDismissRequest = { showAddMenu = false }
+                    ) {
+                        rootfsManager.getInstalledDistros().forEach { distro ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = "New ${distro.displayName} Tab",
+                                        fontSize = 13.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                },
+                                onClick = {
+                                    showAddMenu = false
+                                    onAdd(distro)
+                                }
+                            )
+                        }
+                    }
+                }
             }
+
             IconButton(onClick = onCopyAll, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = Color(theme.foreground), modifier = Modifier.size(16.dp))
             }
@@ -584,6 +673,9 @@ private fun SessionTabBar(
             }
             IconButton(onClick = onToggleTheme, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.Palette, contentDescription = "Theme", tint = Color(theme.foreground), modifier = Modifier.size(16.dp))
+            }
+            IconButton(onClick = onOpenDistro, modifier = Modifier.size(32.dp)) {
+                Icon(Icons.Default.Layers, contentDescription = "Linux Distro Manager", tint = Color(theme.foreground), modifier = Modifier.size(17.dp))
             }
             IconButton(onClick = onOpenDebug, modifier = Modifier.size(32.dp)) {
                 Icon(Icons.Default.BugReport, contentDescription = "Debug & Network Hub", tint = Color(theme.foreground), modifier = Modifier.size(17.dp))

@@ -4,6 +4,7 @@ import android.os.ParcelFileDescriptor
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import com.terminal4android.distro.DistroType
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
@@ -18,7 +19,8 @@ class TerminalSession(
     val cwd: String,
     private val envVars: Array<String>,
     val historyStore: CommandHistoryStore? = null,
-    val hostCwd: String = cwd
+    val hostCwd: String = cwd,
+    val distro: DistroType = DistroType.ALPINE
 ) {
     val buffer = TerminalBuffer(24, 80)
 

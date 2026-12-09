@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.FolderShared
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
@@ -37,16 +38,20 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.terminal4android.distro.DistroType
 import com.terminal4android.service.TerminalService
 
 @Composable
 fun SettingsDialog(
     service: TerminalService,
+    distro: DistroType = service.rootfsManager.activeDistro,
+    onOpenDistro: () -> Unit = {},
     onOpenStorage: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val auth = service.authManager
+    val currentDistro = distro
     val hostname = remember { com.terminal4android.env.DeviceNameProvider.getHostname(context) }
     var cacheMinutes by remember { mutableLongStateOf(auth.getCacheTimeoutMinutes()) }
 
@@ -76,12 +81,25 @@ fun SettingsDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Host: $hostname\nUser: ${auth.getUsername()} (uid 1000)\nRuntime: Alpine Linux aarch64 (proot)",
+                    text = "Host: $hostname\nUser: ${auth.getUsername(currentDistro)} (uid 1000)\nRuntime: ${currentDistro.displayName} (${currentDistro.releaseInfo})",
                     fontFamily = FontFamily.Monospace,
                     fontSize = 12.sp
                 )
 
                 HorizontalDivider()
+
+                OutlinedButton(
+                    onClick = onOpenDistro,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        Icons.Default.Layers,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Linux Distro Manager (Alpine / Debian)", fontSize = 12.sp)
+                }
 
                 OutlinedButton(
                     onClick = onOpenStorage,
@@ -174,13 +192,18 @@ fun SettingsDialog(
                             when {
                                 newPass.length < 4 -> passError = "Min 4 characters"
                                 newPass != confirmPass -> passError = "Passwords do not match"
-                                !auth.changePassword(currentPass, newPass) -> passError = "Current password incorrect"
+                                !auth.changePassword(currentPass, newPass, currentDistro) -> passError = "Current password incorrect"
                                 else -> {
+                                    service.rootfsManager.configureRootfs(
+                                        auth.getUsername(currentDistro),
+                                        currentDistro,
+                                        newPass
+                                    )
                                     showChangePassword = false
                                     currentPass = ""
                                     newPass = ""
                                     confirmPass = ""
-                                    Toast.makeText(context, "sudo password updated", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, "${currentDistro.displayName} password updated", Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }) { Text("Save Password") }

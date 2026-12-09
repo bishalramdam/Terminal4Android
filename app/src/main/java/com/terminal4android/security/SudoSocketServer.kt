@@ -1,6 +1,7 @@
 package com.terminal4android.security
 
 import android.os.ParcelFileDescriptor
+import com.terminal4android.distro.DistroType
 import com.terminal4android.env.RootfsManager
 import com.terminal4android.terminal.PtyBridge
 import java.io.FileInputStream
@@ -74,7 +75,8 @@ class SudoSocketServer(
                 }
                 "VERIFY" -> {
                     val password = if (parts.size >= 3) parts[2] else ""
-                    val reply = when (val res = authManager.verifyPassword(password)) {
+                    val verifyDistro = parts.getOrNull(3)?.takeIf { it.isNotBlank() }?.let { DistroType.fromId(it) }
+                    val reply = when (val res = authManager.verifyPassword(password, verifyDistro)) {
                         SudoVerifyResult.Success -> "OK\n"
                         SudoVerifyResult.InvalidPassword -> "DENIED\tinvalid password\n"
                         is SudoVerifyResult.LockedOut -> "LOCKED\ttoo many attempts; retry in ${res.remainingSeconds}s\n"
@@ -96,6 +98,7 @@ class SudoSocketServer(
                     val cwd = parts[2]
                     val term = parts[3]
                     val argc = parts[4].toIntOrNull()?.coerceIn(1, 256) ?: 1
+                    val headerDistro = parts.getOrNull(5)?.takeIf { it.isNotBlank() }?.let { DistroType.fromId(it) }
                     val targetArgs = ArrayList<String>(argc)
                     for (i in 0 until argc) {
                         val lenLine = readLine(input) ?: return
@@ -117,14 +120,17 @@ class SudoSocketServer(
                     val outFd = fds[1]
                     val errFd = fds[2]
                     var childPid = -1
+                    val targetDistro = headerDistro ?: rootfsManager.activeDistro
+                    val distroUser = authManager.getUsername(targetDistro)
                     try {
                         val spec = rootfsManager.buildProotLaunchSpec(
                             asRoot = true,
-                            username = authManager.getUsername(),
+                            username = distroUser,
                             cwd = cwd,
                             cmdArgs = targetArgs,
                             sudoToken = authManager.sessionToken,
-                            term = term
+                            term = term,
+                            distro = targetDistro
                         )
                         childPid = PtyBridge.spawnWithFds(
                             cmd = spec.command,

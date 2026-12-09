@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import com.terminal4android.distro.DistroType
 import com.terminal4android.env.RootfsManager
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,12 +29,22 @@ object DebugHubManager {
     private val _isSshRunning = MutableStateFlow(false)
     val isSshRunning: StateFlow<Boolean> = _isSshRunning.asStateFlow()
 
+    private val _isAlpineSshRunning = MutableStateFlow(false)
+    val isAlpineSshRunning: StateFlow<Boolean> = _isAlpineSshRunning.asStateFlow()
+
+    private val _isDebianSshRunning = MutableStateFlow(false)
+    val isDebianSshRunning: StateFlow<Boolean> = _isDebianSshRunning.asStateFlow()
+
     private var scanner: AdbMdnsScanner? = null
 
     fun refreshState(context: Context) {
         executor.execute {
             _wifiIp.value = getLocalIpAddress()
-            _isSshRunning.value = isPortOpen(8022)
+            val alp = isPortOpen(DistroType.ALPINE.defaultPort)
+            val deb = isPortOpen(DistroType.DEBIAN.defaultPort)
+            _isAlpineSshRunning.value = alp
+            _isDebianSshRunning.value = deb
+            _isSshRunning.value = alp || deb
         }
         startMdnsScan(context)
     }
@@ -84,28 +95,45 @@ object DebugHubManager {
         }
     }
 
-    fun toggleSshServer(context: Context, rootfsManager: RootfsManager, onResult: (Boolean) -> Unit) {
+    fun toggleSshServer(
+        context: Context,
+        rootfsManager: RootfsManager,
+        distro: DistroType = rootfsManager.activeDistro,
+        onResult: (Boolean) -> Unit
+    ) {
         executor.execute {
-            val running = isPortOpen(8022)
+            val port = distro.defaultPort
+            val running = isPortOpen(port)
             if (running) {
-                stopSshServer(context, rootfsManager)
+                stopSshServer(context, rootfsManager, distro)
             } else {
-                startSshServer(context, rootfsManager, 8022)
+                startSshServer(context, rootfsManager, distro, port)
             }
             // Small pause for daemon socket to bind or close
             Thread.sleep(400)
-            val newStatus = isPortOpen(8022)
-            _isSshRunning.value = newStatus
+            val newStatus = isPortOpen(port)
+            if (distro == DistroType.DEBIAN) {
+                _isDebianSshRunning.value = newStatus
+            } else {
+                _isAlpineSshRunning.value = newStatus
+            }
+            _isSshRunning.value = _isAlpineSshRunning.value || _isDebianSshRunning.value
             onResult(newStatus)
         }
     }
 
-    fun startSshServer(context: Context, rootfsManager: RootfsManager, port: Int = 8022): Boolean {
+    fun startSshServer(
+        context: Context,
+        rootfsManager: RootfsManager,
+        distro: DistroType = rootfsManager.activeDistro,
+        port: Int = distro.defaultPort
+    ): Boolean {
         return try {
-            val rootfsDir = rootfsManager.rootfsDir
+            val rootfsDir = rootfsManager.getRootfsDir(distro)
             val dropbearDir = File(rootfsDir, "etc/dropbear")
             dropbearDir.mkdirs()
             File(rootfsDir, "etc/ssh").mkdirs()
+            File(rootfsDir, "run/sshd").mkdirs()
             File(rootfsDir, "dev/pts").mkdirs()
             File(rootfsDir, "dev/shm").mkdirs()
 
@@ -121,10 +149,12 @@ object DebugHubManager {
                 arrayOf("/usr/sbin/dropbear", "-R", "-p", port.toString(), "-B", "-e", "-E")
             }
 
+            val username = File(rootfsDir, "home").listFiles()?.firstOrNull { it.isDirectory }?.name ?: "user"
+
             val storageBindings = com.terminal4android.storage.StorageMountManager.getProotBindings(
                 context = context,
                 rootfsDir = rootfsDir,
-                username = "bishal",
+                username = username,
                 asRoot = false
             )
 
@@ -142,7 +172,10 @@ object DebugHubManager {
                 "PROOT_LOADER=$loaderBin",
                 "PROOT_LOADER_32=$loader32Bin",
                 "PROOT_TMP_DIR=${context.cacheDir.absolutePath}",
-                "PATH=/home/bishal/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                "T4A_DISTRO=${distro.id}",
+                "T4A_SUDO_USER=$username",
+                "SHELL=${distro.defaultShell}",
+                "PATH=/home/$username/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
             )
 
             Runtime.getRuntime().exec(cmd, env, rootfsDir)
@@ -152,9 +185,13 @@ object DebugHubManager {
         }
     }
 
-    fun stopSshServer(context: Context, rootfsManager: RootfsManager) {
+    fun stopSshServer(
+        context: Context,
+        rootfsManager: RootfsManager,
+        distro: DistroType = rootfsManager.activeDistro
+    ) {
         try {
-            val rootfsDir = rootfsManager.rootfsDir
+            val rootfsDir = rootfsManager.getRootfsDir(distro)
             val nativeDir = context.applicationInfo.nativeLibraryDir
             val prootBin = File(nativeDir, "libproot.so").absolutePath
             val loaderBin = File(nativeDir, "libproot-loader.so").absolutePath

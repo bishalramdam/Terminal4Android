@@ -1,5 +1,6 @@
 package com.terminal4android.terminal
 
+import com.terminal4android.distro.DistroType
 import java.io.File
 
 data class SuggestionItem(
@@ -8,14 +9,21 @@ data class SuggestionItem(
     val isHistory: Boolean
 )
 
-class CommandHistoryStore(private val storageDir: File) {
+class CommandHistoryStore(
+    private val storageDir: File,
+    private val distro: DistroType = DistroType.ALPINE
+) {
     private val historyFile = File(storageDir, ".t4a_history")
     private val mkshHistoryFile = File(storageDir, ".mksh_history")
     private val entries = ArrayDeque<String>()
 
+    private val pkgUpdateCmd = if (distro == DistroType.DEBIAN) "sudo apt update" else "sudo apk update"
+    private val pkgInstallPrefix = if (distro == DistroType.DEBIAN) "sudo apt install -y " else "sudo apk add "
+    private val pkgSearchPrefix = if (distro == DistroType.DEBIAN) "apt search " else "apk search "
+
     private val builtInCommands = listOf(
-        "t4a-storage", "t4a-debug", "sudo ", "sudo whoami", "sudo apk update", "sudo apk add ", "sudo -s", "sudo -i", "sudo -k",
-        "apk search ", "sysinfo", "help", "ls -la", "cd ", "pwd", "cat ", "grep ", "find ",
+        "t4a-storage", "t4a-debug", "sudo ", "sudo whoami", pkgUpdateCmd, pkgInstallPrefix, "sudo -s", "sudo -i", "sudo -k",
+        pkgSearchPrefix, "sysinfo", "help", "ls -la", "cd ", "pwd", "cat ", "grep ", "find ",
         "mkdir ", "cp ", "mv ", "rm ", "chmod ", "df -h", "ps -ef", "top",
         "uname -a", "whoami", "id", "env", "clear", "sdcard", "ping -c 4 "
     )
@@ -38,8 +46,8 @@ class CommandHistoryStore(private val storageDir: File) {
                 "sysinfo",
                 "whoami",
                 "sudo whoami",
-                "sudo apk update",
-                "sudo apk add git python3 vim",
+                pkgUpdateCmd,
+                "${pkgInstallPrefix}git python3 vim",
                 "ls -la",
                 "help"
             )

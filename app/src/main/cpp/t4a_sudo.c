@@ -178,7 +178,11 @@ int main(int argc, char **argv) {
     const char *sock_path = getenv("T4A_SUDO_SOCK");
     const char *token = getenv("T4A_SUDO_TOKEN");
     const char *user = getenv("T4A_SUDO_USER");
+    const char *distro = getenv("T4A_DISTRO");
+    const char *shell_env = getenv("SHELL");
     if (!user || !user[0]) user = "user";
+    if (!distro || !distro[0]) distro = "alpine";
+    const char *root_shell = (shell_env && shell_env[0]) ? shell_env : "/bin/sh";
 
     int flag_k = 0, flag_v = 0, flag_n = 0, flag_s = 0, flag_i = 0;
     int cmd_idx = 1;
@@ -221,7 +225,7 @@ int main(int argc, char **argv) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    char req[1024];
+    char req[1536];
     char reply[512];
 
     if (flag_k) {
@@ -257,7 +261,7 @@ int main(int argc, char **argv) {
                 memset(password, 0, sizeof(password));
                 return 1;
             }
-            snprintf(req, sizeof(req), "VERIFY\t%s\t%s\n", token, password);
+            snprintf(req, sizeof(req), "VERIFY\t%s\t%s\t%s\n", token, password, distro);
             memset(password, 0, sizeof(password));
 
             if (send_request_and_read(sock_path, req, reply, sizeof(reply)) < 0) {
@@ -303,13 +307,13 @@ int main(int argc, char **argv) {
     char **target_argv = NULL;
 
     if (flag_i) {
-        default_shell_args[0] = "/bin/sh";
+        default_shell_args[0] = (char *)root_shell;
         default_shell_args[1] = "-l";
         default_shell_args[2] = NULL;
         target_argc = 2;
         target_argv = default_shell_args;
     } else if (flag_s && cmd_idx >= argc) {
-        default_shell_args[0] = "/bin/sh";
+        default_shell_args[0] = (char *)root_shell;
         default_shell_args[1] = NULL;
         target_argc = 1;
         target_argv = default_shell_args;
@@ -317,7 +321,7 @@ int main(int argc, char **argv) {
         // sudo -s <cmd>
         int remain = argc - cmd_idx;
         target_argv = (char **)calloc((size_t)(remain + 3), sizeof(char *));
-        target_argv[0] = "/bin/sh";
+        target_argv[0] = (char *)root_shell;
         target_argv[1] = "-c";
         // Join command string
         size_t total = 1;
@@ -337,8 +341,8 @@ int main(int argc, char **argv) {
     const char *term = getenv("TERM");
     if (!term || !term[0]) term = "xterm-256color";
 
-    // Header: EXEC\t<token>\t<cwd>\t<term>\t<argc>\n followed by <len>\n<arg>\n for each arg
-    snprintf(req, sizeof(req), "EXEC\t%s\t%s\t%s\t%d\n", token, cwd, term, target_argc);
+    // Header: EXEC\t<token>\t<cwd>\t<term>\t<argc>\t<distro>\n followed by <len>\n<arg>\n for each arg
+    snprintf(req, sizeof(req), "EXEC\t%s\t%s\t%s\t%d\t%s\n", token, cwd, term, target_argc, distro);
     if (write_all(exec_fd, req, strlen(req)) < 0) {
         close(exec_fd);
         return 1;

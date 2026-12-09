@@ -15,6 +15,7 @@ import android.os.Looper
 import androidx.core.app.NotificationCompat
 import com.terminal4android.MainActivity
 import com.terminal4android.R
+import com.terminal4android.distro.DistroType
 import com.terminal4android.env.RootfsManager
 import com.terminal4android.security.SharedPrefsAuthStorage
 import com.terminal4android.security.SudoAuthManager
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 class TerminalService : Service() {
 
@@ -54,13 +56,13 @@ class TerminalService : Service() {
     private val _activeSessionId = MutableStateFlow<String?>(null)
     val activeSessionId: StateFlow<String?> = _activeSessionId.asStateFlow()
 
-    private var historyStoreInstance: CommandHistoryStore? = null
+    private val historyStores = ConcurrentHashMap<DistroType, CommandHistoryStore>()
 
-    fun getHistoryStore(): CommandHistoryStore {
-        val existing = historyStoreInstance
-        if (existing != null) return existing
-        val dir = rootfsManager.hostUserHome(authManager.getUsername()).apply { mkdirs() }
-        return CommandHistoryStore(dir).also { historyStoreInstance = it }
+    fun getHistoryStore(distro: DistroType = rootfsManager.activeDistro): CommandHistoryStore {
+        return historyStores.getOrPut(distro) {
+            val dir = rootfsManager.hostUserHome(authManager.getUsername(distro), distro).apply { mkdirs() }
+            CommandHistoryStore(dir, distro)
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder = binder
@@ -75,7 +77,10 @@ class TerminalService : Service() {
         val ready = rootfsManager.isInstalled() && authManager.isConfigured()
         _isSetupComplete.value = ready
         if (ready) {
-            rootfsManager.configureRootfs(authManager.getUsername())
+            val installed = rootfsManager.getInstalledDistros()
+            for (dist in installed) {
+                rootfsManager.configureRootfs(authManager.getUsername(dist), dist)
+            }
             sudoSocketServer.start()
         }
     }
@@ -92,22 +97,38 @@ class TerminalService : Service() {
     fun completeSetup(
         username: String,
         password: String,
+        distro: DistroType = DistroType.ALPINE,
         onProgress: (progress: Float, message: String) -> Unit
     ) {
-        authManager.configure(username, password)
-        val cleanUser = authManager.getUsername()
-        rootfsManager.installIfNeeded(cleanUser, onProgress)
-        historyStoreInstance = CommandHistoryStore(rootfsManager.hostUserHome(cleanUser))
+        authManager.configure(username, password, distro)
+        authManager.setActiveDistro(distro)
+        rootfsManager.activeDistro = distro
+        val cleanUser = authManager.getUsername(distro)
+        rootfsManager.installDistro(distro, cleanUser, password, onProgress)
+        historyStores[distro] = CommandHistoryStore(rootfsManager.hostUserHome(cleanUser, distro), distro)
         sudoSocketServer.start()
         _isSetupComplete.value = true
+    }
+
+    fun installAdditionalDistro(
+        distro: DistroType,
+        username: String,
+        password: String,
+        onProgress: (progress: Float, message: String) -> Unit
+    ) {
+        authManager.configure(username, password, distro)
+        authManager.setActiveDistro(distro)
+        val cleanUser = authManager.getUsername(distro)
+        rootfsManager.installDistro(distro, cleanUser, password, onProgress)
+        historyStores[distro] = CommandHistoryStore(rootfsManager.hostUserHome(cleanUser, distro), distro)
     }
 
     fun resetEnvironment() {
         closeAllSessions()
         sudoSocketServer.stop()
-        rootfsManager.resetRootfs()
+        DistroType.entries.forEach { rootfsManager.resetDistro(it) }
         authManager.resetAll()
-        historyStoreInstance = null
+        historyStores.clear()
         _isSetupComplete.value = false
     }
 
@@ -118,29 +139,36 @@ class TerminalService : Service() {
         return createSession(rows, cols)
     }
 
-    fun createSession(rows: Int = 24, cols: Int = 44): TerminalSession {
-        val username = authManager.getUsername()
-        rootfsManager.ensureUserShellConfig(username)
+    fun createSession(
+        rows: Int = 24,
+        cols: Int = 44,
+        distro: DistroType? = null
+    ): TerminalSession {
+        val targetDistro = distro ?: rootfsManager.activeDistro
+        val username = authManager.getUsername(targetDistro)
+        rootfsManager.ensureUserShellConfig(username, targetDistro)
         val insideHome = rootfsManager.userHomeInsideRootfs(username)
-        val hostHome = rootfsManager.hostUserHome(username).apply { mkdirs() }
+        val hostHome = rootfsManager.hostUserHome(username, targetDistro).apply { mkdirs() }
         val spec = rootfsManager.buildProotLaunchSpec(
             asRoot = false,
             username = username,
             cwd = insideHome,
-            cmdArgs = listOf("/bin/sh", "-l"),
-            sudoToken = authManager.sessionToken
+            cmdArgs = listOf(targetDistro.defaultShell, "-l"),
+            sudoToken = authManager.sessionToken,
+            distro = targetDistro
         )
 
         val id = UUID.randomUUID().toString().take(8)
         val session = TerminalSession(
             id = id,
-            initialTitle = username,
+            initialTitle = "${targetDistro.id.take(3)}:$username",
             command = spec.command,
             args = spec.args,
             cwd = spec.hostCwd,
             envVars = spec.env,
-            historyStore = getHistoryStore(),
-            hostCwd = hostHome.absolutePath
+            historyStore = getHistoryStore(targetDistro),
+            hostCwd = hostHome.absolutePath,
+            distro = targetDistro
         )
         session.onSessionExit = { s, _ ->
             mainHandler.post {
@@ -151,13 +179,18 @@ class TerminalService : Service() {
 
         _sessions.value = _sessions.value + session
         _activeSessionId.value = session.id
+        rootfsManager.activeDistro = targetDistro
+        authManager.setActiveDistro(targetDistro)
         startForegroundWithNotification()
         return session
     }
 
     fun selectSession(id: String) {
-        if (_sessions.value.any { it.id == id }) {
+        val session = _sessions.value.find { it.id == id }
+        if (session != null) {
             _activeSessionId.value = id
+            rootfsManager.activeDistro = session.distro
+            authManager.setActiveDistro(session.distro)
         }
     }
 
@@ -166,7 +199,10 @@ class TerminalService : Service() {
         if (list.size <= 1) return
         val currentIndex = list.indexOfFirst { it.id == _activeSessionId.value }
         val nextIndex = if (currentIndex == -1 || currentIndex >= list.size - 1) 0 else currentIndex + 1
-        _activeSessionId.value = list[nextIndex].id
+        val target = list[nextIndex]
+        _activeSessionId.value = target.id
+        rootfsManager.activeDistro = target.distro
+        authManager.setActiveDistro(target.distro)
     }
 
     fun selectPreviousSession() {
@@ -174,7 +210,10 @@ class TerminalService : Service() {
         if (list.size <= 1) return
         val currentIndex = list.indexOfFirst { it.id == _activeSessionId.value }
         val prevIndex = if (currentIndex <= 0) list.size - 1 else currentIndex - 1
-        _activeSessionId.value = list[prevIndex].id
+        val target = list[prevIndex]
+        _activeSessionId.value = target.id
+        rootfsManager.activeDistro = target.distro
+        authManager.setActiveDistro(target.distro)
     }
 
     fun closeSession(id: String) {
@@ -188,7 +227,10 @@ class TerminalService : Service() {
         _sessions.value = remaining
         if (remaining.isNotEmpty()) {
             if (_activeSessionId.value == session.id) {
-                _activeSessionId.value = remaining.last().id
+                val fallback = remaining.last()
+                _activeSessionId.value = fallback.id
+                rootfsManager.activeDistro = fallback.distro
+                authManager.setActiveDistro(fallback.distro)
             }
             startForegroundWithNotification()
         } else {

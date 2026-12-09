@@ -50,6 +50,11 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Layers
+import com.terminal4android.distro.DistroType
 import com.terminal4android.env.DeviceNameProvider
 import com.terminal4android.security.SudoAuthManager
 import com.terminal4android.service.TerminalService
@@ -63,6 +68,7 @@ fun SetupWizardScreen(service: TerminalService) {
     val scope = rememberCoroutineScope()
     val hostname = remember { DeviceNameProvider.getHostname(context) }
 
+    var selectedDistro by remember { mutableStateOf(DistroType.ALPINE) }
     var username by remember { mutableStateOf("user") }
     var password by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
@@ -76,7 +82,7 @@ fun SetupWizardScreen(service: TerminalService) {
     val bg = Color(0xFF0A0A0C)
     val cardBg = Color(0xFF111114)
     val borderCol = Color(0xFF242429)
-    val accent = Color(0xFF4ADE80)
+    val accent = if (selectedDistro == DistroType.DEBIAN) Color(0xFFF43F5E) else Color(0xFF4ADE80)
     val textPrimary = Color(0xFFE4E4E7)
     val textMuted = Color(0xFFA1A1AA)
 
@@ -96,7 +102,7 @@ fun SetupWizardScreen(service: TerminalService) {
             .background(bg)
             .imePadding()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 32.dp),
+            .padding(horizontal = 24.dp, vertical = 28.dp),
         verticalArrangement = Arrangement.Center
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -126,7 +132,7 @@ fun SetupWizardScreen(service: TerminalService) {
                     fontFamily = FontFamily.Monospace
                 )
                 Text(
-                    text = "Alpine Linux aarch64 · $hostname",
+                    text = "${selectedDistro.displayName} · $hostname",
                     color = textMuted,
                     fontSize = 12.sp,
                     fontFamily = FontFamily.Monospace
@@ -134,7 +140,127 @@ fun SetupWizardScreen(service: TerminalService) {
             }
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(20.dp))
+
+        // Step 1: Distro Selector
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(cardBg)
+                .border(1.dp, borderCol, RoundedCornerShape(14.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "1. Choose Linux Distribution",
+                color = textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = "Select your preferred environment (you can install both and switch anytime):",
+                color = textMuted,
+                fontSize = 12.sp
+            )
+
+            // Alpine Card
+            val isAlpine = selectedDistro == DistroType.ALPINE
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isAlpine) Color(0xFF4ADE80).copy(alpha = 0.12f) else Color(0xFF18181C))
+                    .border(
+                        1.dp,
+                        if (isAlpine) Color(0xFF4ADE80) else borderCol,
+                        RoundedCornerShape(10.dp)
+                    )
+                    .clickable(enabled = !isInstalling) { selectedDistro = DistroType.ALPINE }
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (isAlpine) Icons.Default.CheckCircle else Icons.Default.Layers,
+                    contentDescription = null,
+                    tint = if (isAlpine) Color(0xFF4ADE80) else textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Alpine Linux (musl)",
+                            color = textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "~3.8 MB",
+                            color = Color(0xFF4ADE80),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        "apk package manager · Ultra-lightweight & instant startup",
+                        color = textMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            // Debian Card
+            val isDebian = selectedDistro == DistroType.DEBIAN
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isDebian) Color(0xFFF43F5E).copy(alpha = 0.12f) else Color(0xFF18181C))
+                    .border(
+                        1.dp,
+                        if (isDebian) Color(0xFFF43F5E) else borderCol,
+                        RoundedCornerShape(10.dp)
+                    )
+                    .clickable(enabled = !isInstalling) { selectedDistro = DistroType.DEBIAN }
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (isDebian) Icons.Default.CheckCircle else Icons.Default.Layers,
+                    contentDescription = null,
+                    tint = if (isDebian) Color(0xFFF43F5E) else textMuted,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "Debian Linux (gcc)",
+                            color = textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "Standard glibc",
+                            color = Color(0xFFF43F5E),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        "apt package manager · Full glibc/gcc & 100% dev tools compatibility",
+                        color = textMuted,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        Spacer(Modifier.height(16.dp))
 
         Column(
             modifier = Modifier
@@ -146,14 +272,18 @@ fun SetupWizardScreen(service: TerminalService) {
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
-                text = "1. Create Linux User & Root Password",
+                text = "2. Create Linux User & Root Password",
                 color = textPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
                 fontFamily = FontFamily.Monospace
             )
             Text(
-                text = "Everyday commands run freely in user scope. Administrative commands (like apk install) require sudo + this password.",
+                text = if (selectedDistro == DistroType.DEBIAN) {
+                    "Everyday commands run freely in user scope. Administrative commands (like apt install) require sudo + this password."
+                } else {
+                    "Everyday commands run freely in user scope. Administrative commands (like apk install) require sudo + this password."
+                },
                 color = textMuted,
                 fontSize = 12.sp,
                 lineHeight = 17.sp
@@ -243,10 +373,11 @@ fun SetupWizardScreen(service: TerminalService) {
                                 errorMsg = null
                                 val userInput = username
                                 val passInput = password
+                                val distInput = selectedDistro
                                 scope.launch {
                                     try {
                                         withContext(Dispatchers.IO) {
-                                            service.completeSetup(userInput, passInput) { p, msg ->
+                                            service.completeSetup(userInput, passInput, distInput) { p, msg ->
                                                 installProgress = p
                                                 installStatus = msg
                                             }
@@ -269,7 +400,7 @@ fun SetupWizardScreen(service: TerminalService) {
                     )
                 ) {
                     Text(
-                        text = "Initialize Linux Environment",
+                        text = "Initialize ${selectedDistro.displayName}",
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
                     )

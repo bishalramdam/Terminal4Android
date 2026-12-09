@@ -3,9 +3,16 @@ package com.terminal4android.env
 import android.content.Context
 import android.system.Os
 import android.system.OsConstants
+import com.terminal4android.distro.DistroType
+import org.apache.commons.codec.digest.Sha2Crypt
+import org.tukaani.xz.XZInputStream
 import java.io.BufferedInputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.zip.GZIPInputStream
 
 data class ProotLaunchSpec(
@@ -17,86 +24,234 @@ data class ProotLaunchSpec(
 
 class RootfsManager(private val context: Context) {
 
-    val rootfsDir: File = File(context.filesDir, "rootfs")
+    private val prefs = context.getSharedPreferences("t4a_distro_store", Context.MODE_PRIVATE)
+
     val runDir: File = File(context.filesDir, "run")
     val sudoSocketFile: File = File(runDir, "sudo.sock")
-    private val readyMarker: File = File(rootfsDir, ".t4a_rootfs_v1")
 
-    fun isInstalled(): Boolean {
-        if (!readyMarker.exists()) return false
-        val busybox = File(rootfsDir, "bin/busybox")
-        if (busybox.exists()) return true
-        return try {
-            Os.lstat(File(rootfsDir, "bin/sh").absolutePath)
-            true
-        } catch (_: Exception) {
-            false
+    var activeDistro: DistroType
+        get() {
+            val id = prefs.getString("active_distro", null)
+            if (id != null) return DistroType.fromId(id)
+            val installed = getInstalledDistros()
+            return installed.firstOrNull() ?: DistroType.ALPINE
         }
+        set(value) {
+            prefs.edit().putString("active_distro", value.id).apply()
+        }
+
+    fun getDistroRootDir(distro: DistroType): File = File(context.filesDir, "distros/${distro.id}/rootfs")
+
+    fun getRootfsDir(distro: DistroType = activeDistro): File {
+        val target = getDistroRootDir(distro)
+        // Migration check for legacy Alpine installation
+        if (distro == DistroType.ALPINE && !target.exists()) {
+            val legacy = File(context.filesDir, "rootfs")
+            if (legacy.exists()) {
+                target.parentFile?.mkdirs()
+                if (legacy.renameTo(target)) {
+                    return target
+                } else {
+                    return legacy
+                }
+            }
+        }
+        return target
+    }
+
+    val rootfsDir: File
+        get() = getRootfsDir(activeDistro)
+
+    fun isInstalled(distro: DistroType = activeDistro): Boolean {
+        val dir = getRootfsDir(distro)
+        val marker = File(dir, ".t4a_rootfs_v1")
+        if (!marker.exists()) {
+            if (distro == DistroType.ALPINE) {
+                val legacy = File(context.filesDir, "rootfs")
+                if (File(legacy, ".t4a_rootfs_v1").exists()) return true
+            }
+            return false
+        }
+        val busybox = File(dir, "bin/busybox")
+        val bash = File(dir, "bin/bash")
+        val sh = File(dir, "bin/sh")
+        return busybox.exists() || bash.exists() || sh.exists()
+    }
+
+    fun getInstalledDistros(): List<DistroType> {
+        return DistroType.entries.filter { isInstalled(it) }
     }
 
     fun userHomeInsideRootfs(username: String): String = "/home/$username"
 
-    fun hostUserHome(username: String): File = File(rootfsDir, "home/$username")
+    fun hostUserHome(username: String, distro: DistroType = activeDistro): File =
+        File(getRootfsDir(distro), "home/$username")
 
     fun installIfNeeded(
         username: String,
         onProgress: (progress: Float, message: String) -> Unit
     ) {
-        if (!isInstalled()) {
-            onProgress(0.05f, "Preparing Linux rootfs directory...")
-            if (rootfsDir.exists()) SafeFs.deleteRecursivelySafe(rootfsDir, context.filesDir)
-            rootfsDir.mkdirs()
-            runDir.mkdirs()
-            try {
-                Os.chmod(runDir.absolutePath, 0b111_000_000) // 0700
-            } catch (_: Exception) {
-            }
+        if (!isInstalled(activeDistro)) {
+            installDistro(activeDistro, username, "", onProgress)
+        }
+    }
 
-            extractAssetTarGz(
-                assetPath = ASSET_MINIROOTFS,
-                targetDir = rootfsDir,
-                onProgress = { p -> onProgress(0.05f + p * 0.80f, "Extracting Alpine Linux aarch64...") }
-            )
+    fun installDistro(
+        distro: DistroType,
+        username: String,
+        password: String = "",
+        onProgress: (progress: Float, message: String) -> Unit
+    ) {
+        val targetDir = getDistroRootDir(distro)
+        targetDir.mkdirs()
+        runDir.mkdirs()
+        try {
+            Os.chmod(runDir.absolutePath, 0b111_000_000) // 0700
+        } catch (_: Exception) {}
+
+        if (distro == DistroType.ALPINE) {
+            onProgress(0.05f, "Extracting Alpine Linux aarch64 (musl)...")
+            val assetPath = distro.bundledAsset ?: ASSET_MINIROOTFS
+            context.assets.open(assetPath).use { rawStream ->
+                val totalBytes = try {
+                    context.assets.openFd(assetPath).length.coerceAtLeast(1L)
+                } catch (_: Exception) {
+                    4_030_000L
+                }
+                extractArchiveStream(rawStream, totalBytes, targetDir) { p ->
+                    onProgress(0.05f + p * 0.80f, "Extracting Alpine Linux (%d%%)...".format((p * 100).toInt()))
+                }
+            }
+        } else {
+            // Debian installation
+            val archiveFile = downloadDistroArchive(distro) { p, msg ->
+                onProgress(p, msg)
+            }
+            onProgress(0.60f, "Extracting Debian Linux aarch64 (glibc / gcc)...")
+            val totalBytes = archiveFile.length().coerceAtLeast(1L)
+            FileInputStream(archiveFile).use { rawStream ->
+                extractArchiveStream(rawStream, totalBytes, targetDir) { p ->
+                    onProgress(0.60f + p * 0.30f, "Extracting Debian rootfs (%d%%)...".format((p * 100).toInt()))
+                }
+            }
         }
 
-        onProgress(0.90f, "Configuring user account & sudo environment...")
-        configureRootfs(username)
-        readyMarker.writeText("ok\n")
-        onProgress(1.0f, "Ready!")
+        onProgress(0.92f, "Configuring ${distro.displayName} environment & user account...")
+        configureRootfs(username, distro, password)
+        File(targetDir, ".t4a_rootfs_v1").writeText("ok\n")
+        activeDistro = distro
+        onProgress(1.0f, "${distro.displayName} initialized successfully!")
+    }
+
+    fun downloadDistroArchive(
+        distro: DistroType,
+        onProgress: (progress: Float, message: String) -> Unit
+    ): File {
+        val localCandidates = listOf(
+            File(context.cacheDir, "${distro.id}-rootfs.tar.xz"),
+            File(context.filesDir, "bootstrap/${distro.id}-rootfs.tar.xz"),
+            File("/data/local/tmp/${distro.id}-rootfs.tar.xz")
+        )
+        for (cand in localCandidates) {
+            if (cand.exists() && cand.length() > 20_000_000L) {
+                onProgress(0.55f, "Found preloaded ${distro.displayName} archive (${cand.length() / (1024 * 1024)} MB)")
+                return cand
+            }
+        }
+
+        val downloadUrl = distro.downloadUrl ?: throw IllegalStateException("No download URL for ${distro.id}")
+        val targetFile = File(context.cacheDir, "${distro.id}-rootfs.tar.xz")
+        val tempFile = File(context.cacheDir, "${distro.id}-rootfs.tar.xz.tmp")
+        if (targetFile.exists() && targetFile.length() > 30_000_000L) {
+            return targetFile
+        }
+
+        onProgress(0.02f, "Connecting to download ${distro.displayName} rootfs...")
+        var curUrl = downloadUrl
+        var conn: HttpURLConnection? = null
+        var redirects = 0
+        while (redirects < 6) {
+            val url = URL(curUrl)
+            conn = url.openConnection() as HttpURLConnection
+            conn.connectTimeout = 15000
+            conn.readTimeout = 30000
+            conn.instanceFollowRedirects = true
+            val status = conn.responseCode
+            if (status == HttpURLConnection.HTTP_MOVED_TEMP || status == HttpURLConnection.HTTP_MOVED_PERM || status == 307 || status == 308) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc != null) {
+                    curUrl = loc
+                    redirects++
+                    continue
+                }
+            }
+            break
+        }
+
+        val finalConn = conn ?: throw IllegalStateException("Could not establish connection to $curUrl")
+        val totalLen = finalConn.contentLengthLong.coerceAtLeast(1L)
+        finalConn.inputStream.use { inStream ->
+            FileOutputStream(tempFile).use { outStream ->
+                val buf = ByteArray(65536)
+                var downloaded = 0L
+                while (true) {
+                    val r = inStream.read(buf)
+                    if (r <= 0) break
+                    outStream.write(buf, 0, r)
+                    downloaded += r
+                    val pct = (downloaded.toFloat() / totalLen.toFloat()).coerceIn(0f, 1f)
+                    val mbDown = "%.1f".format(downloaded / (1024f * 1024f))
+                    val mbTotal = "%.1f".format(totalLen / (1024f * 1024f))
+                    onProgress(pct * 0.55f, "Downloading ${distro.displayName}... ($mbDown / $mbTotal MB)")
+                }
+            }
+        }
+        finalConn.disconnect()
+        tempFile.renameTo(targetFile)
+        return targetFile
     }
 
     fun resetRootfs() {
-        if (rootfsDir.exists()) SafeFs.deleteRecursivelySafe(rootfsDir, context.filesDir)
-        if (runDir.exists()) SafeFs.deleteRecursivelySafe(runDir, context.filesDir)
+        resetDistro(activeDistro)
     }
 
-    fun configureRootfs(username: String) {
+    fun resetDistro(distro: DistroType) {
+        val dir = getRootfsDir(distro)
+        if (dir.exists()) SafeFs.deleteRecursivelySafe(dir, context.filesDir)
+    }
+
+    fun configureRootfs(
+        username: String,
+        distro: DistroType = activeDistro,
+        password: String? = null
+    ) {
+        val rootfsDir = getRootfsDir(distro)
         runDir.mkdirs()
         File(rootfsDir, "run/t4a").mkdirs()
         File(rootfsDir, "usr/local/bin").mkdirs()
         val tmpDir = File(rootfsDir, "tmp")
         tmpDir.mkdirs()
         try {
-            // 01777 (drwxrwxrwt) with sticky bit 't'
-            Os.chmod(tmpDir.absolutePath, 0b001_111_111_111)
-        } catch (_: Exception) {
-        }
+            Os.chmod(tmpDir.absolutePath, 0b001_111_111_111) // 01777
+        } catch (_: Exception) {}
 
         val hostname = DeviceNameProvider.getHostname(context)
         File(rootfsDir, "etc/resolv.conf").writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
         File(rootfsDir, "etc/hostname").writeText("$hostname\n")
         File(rootfsDir, "etc/hosts").writeText("127.0.0.1 localhost $hostname\n::1 localhost\n")
 
-        // Ensure /etc/passwd and /etc/group include our non-root user (UID 1000)
+        val userShell = if (distro == DistroType.DEBIAN) "/bin/bash" else "/bin/sh"
+
+        // /etc/passwd
         val passwdFile = File(rootfsDir, "etc/passwd")
-        val existingPasswd = if (passwdFile.exists()) passwdFile.readLines() else listOf(
-            "root:x:0:0:root:/root:/bin/sh"
-        )
+        val existingPasswd = if (passwdFile.exists()) passwdFile.readLines() else listOf("root:x:0:0:root:/root:$userShell")
         val filteredPasswd = existingPasswd.filterNot { it.startsWith("$username:") || it.contains(":1000:1000:") }
         passwdFile.writeText(
-            (filteredPasswd + "$username:x:1000:1000:Terminal User:/home/$username:/bin/sh").joinToString("\n") + "\n"
+            (filteredPasswd + "$username:x:1000:1000:Terminal User:/home/$username:$userShell").joinToString("\n") + "\n"
         )
 
+        // /etc/group
         val groupFile = File(rootfsDir, "etc/group")
         val existingGroup = if (groupFile.exists()) groupFile.readLines() else listOf("root:x:0:root")
         val filteredGroup = existingGroup.filterNot { it.startsWith("$username:") || it.contains(":1000:") }
@@ -104,17 +259,28 @@ class RootfsManager(private val context: Context) {
             (filteredGroup + "$username:x:1000:").joinToString("\n") + "\n"
         )
 
-        // Ensure /etc/shadow has an entry for the user so Dropbear / PAM / shadow auth works
+        // /etc/shadow
         val shadowFile = File(rootfsDir, "etc/shadow")
         val existingShadow = if (shadowFile.exists()) shadowFile.readLines() else listOf("root:*::0:::::")
-        val hasUserShadow = existingShadow.any { it.startsWith("$username:") }
-        if (!hasUserShadow) {
-            shadowFile.writeText(
-                (existingShadow.filterNot { it.startsWith("$username:") } + "$username::19000:0:99999:7:::").joinToString("\n") + "\n"
-            )
+        val cryptHash = if (!password.isNullOrBlank()) {
+            try {
+                Sha2Crypt.sha512Crypt(password.toByteArray(Charsets.UTF_8))
+            } catch (_: Exception) {
+                ""
+            }
+        } else ""
+
+        val shadowEntry = if (cryptHash.isNotEmpty()) {
+            "$username:$cryptHash:19000:0:99999:7:::"
+        } else {
+            val oldEntry = existingShadow.find { it.startsWith("$username:") }
+            oldEntry ?: "$username::19000:0:99999:7:::"
         }
 
-        // Ensure /etc/environment and /etc/profile.d/00-localbin.sh make ~/.local/bin universal across all shells
+        val filteredShadow = existingShadow.filterNot { it.startsWith("$username:") }
+        shadowFile.writeText((filteredShadow + shadowEntry).joinToString("\n") + "\n")
+
+        // Universal PATH in /etc/environment and /etc/profile.d/00-localbin.sh
         val envFile = File(rootfsDir, "etc/environment")
         envFile.writeText("PATH=/home/$username/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n")
 
@@ -124,42 +290,43 @@ class RootfsManager(private val context: Context) {
             "export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH\"\n"
         )
 
-        // Ensure OpenSSH server configuration is in place for fixed port 8022
+        // SSH config with dedicated port (8022 for Alpine, 8023 for Debian)
         val sshDir = File(rootfsDir, "etc/ssh")
         sshDir.mkdirs()
+        File(rootfsDir, "run/sshd").mkdirs()
+        val sftpPath = if (distro == DistroType.DEBIAN) "/usr/lib/openssh/sftp-server" else "/usr/lib/ssh/sftp-server"
         val sshdConfig = File(sshDir, "sshd_config")
         sshdConfig.writeText(
-            "Port 8022\nPasswordAuthentication yes\nPermitRootLogin yes\nPubkeyAuthentication yes\nPrintMotd no\nSetEnv PATH=/home/$username/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nSubsystem sftp /usr/lib/ssh/sftp-server\n"
+            "Port ${distro.defaultPort}\nPasswordAuthentication yes\nPermitRootLogin yes\nPubkeyAuthentication yes\nPrintMotd no\nSetEnv PATH=/home/$username/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nSubsystem sftp $sftpPath\n"
         )
 
-        // Create placeholder /usr/local/bin/sudo target so proot -b binds cleanly onto it
+        // Sudo proxy mount point
         val sudoMountPoint = File(rootfsDir, "usr/local/bin/sudo")
-        if (!sudoMountPoint.exists()) {
-            sudoMountPoint.writeText("")
-        }
+        if (!sudoMountPoint.exists()) sudoMountPoint.writeText("")
         try {
             Os.chmod(sudoMountPoint.absolutePath, 0b111_101_101)
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
 
+        // t4a-debug script
+        val hexPort = "%04X".format(distro.defaultPort)
         val t4aDebugScript = File(rootfsDir, "usr/local/bin/t4a-debug")
-        File(rootfsDir, "usr/local/bin").mkdirs()
         t4aDebugScript.writeText(
             """
             #!/bin/sh
             printf '\033[1;36m=== Terminal4Android Debug & Network Info ===\033[0m\n'
+            printf '\033[1;32mDistro:\033[0m %s (%s)\n' "${distro.displayName}" "${distro.libc}"
             printf '\033[1;32mHost:\033[0m   %s | \033[1;32mArch:\033[0m %s | \033[1;32mUser:\033[0m %s\n' "${'$'}(hostname 2>/dev/null)" "${'$'}(uname -m)" "${'$'}(whoami)"
-            printf '\033[1;32mIP:\033[0m     %s\n' "${'$'}(ip -4 addr show 2>/dev/null | grep -E 'inet ' | grep -v '127.0.0.1' | awk '{print ${'$'}2}' | cut -d/ -f1 | head -n 1 || echo 'Not connected')"
-            printf '\n\033[1;36m=== Fixed SSH Server (Port 8022) ===\033[0m\n'
-            if nc -z -w 1 127.0.0.1 8022 2>/dev/null || pgrep sshd >/dev/null 2>&1 || pgrep dropbear >/dev/null 2>&1; then
-                printf '\033[1;32mStatus:\033[0m  RUNNING on port 8022\n'
-                printf '\033[1;33mWi-Fi:\033[0m   ssh %s@<device-ip> -p 8022\n' "${'$'}(whoami)"
-                printf '\033[1;33mUSB:\033[0m     adb forward tcp:8022 tcp:8022 && ssh %s@localhost -p 8022\n' "${'$'}(whoami)"
+            printf '\033[1;32mIP:\033[0m     %s\n' "${'$'}(ip -4 addr show 2>/dev/null | grep -E 'inet ' | grep -v '127.0.0.1' | awk '{print ${'$'}2}' | cut -d/ -f1 | head -n 1 || echo 'Check Bug icon')"
+            printf '\n\033[1;36m=== Dedicated SSH Server (Port %s) ===\033[0m\n' "${distro.defaultPort}"
+            if grep -qi ":$hexPort " /proc/net/tcp 2>/dev/null || grep -qi ":$hexPort " /proc/net/tcp6 2>/dev/null || nc -z -w 1 127.0.0.1 ${distro.defaultPort} 2>/dev/null; then
+                printf '\033[1;32mStatus:\033[0m  RUNNING on port %s\n' "${distro.defaultPort}"
+                printf '\033[1;33mWi-Fi:\033[0m   ssh %s@<device-ip> -p %s\n' "${'$'}(whoami)" "${distro.defaultPort}"
+                printf '\033[1;33mUSB:\033[0m     adb forward tcp:%s tcp:%s && ssh %s@localhost -p %s\n' "${distro.defaultPort}" "${distro.defaultPort}" "${'$'}(whoami)" "${distro.defaultPort}"
             else
-                printf '\033[1;31mStatus:\033[0m  STOPPED (Start via top-bar Bug icon or run: dropbear -R -p 8022 -E &)\n'
+                printf '\033[1;31mStatus:\033[0m  STOPPED (Start via top-bar Bug icon)\n'
             fi
-            printf '\n\033[1;36m=== Sockets & Permissions ===\033[0m\n'
-            ls -ld /tmp /run/t4a 2>/dev/null
+            printf '\n\033[1;36m=== Scoped Storage & Sockets ===\033[0m\n'
+            ls -ld ~/storage /run/t4a 2>/dev/null
             """.trimIndent() + "\n"
         )
         try {
@@ -169,10 +336,24 @@ class RootfsManager(private val context: Context) {
         // Initialize scoped storage configuration
         com.terminal4android.storage.StorageMountManager.loadMounts(rootfsDir)
 
+        val pythonInstallHint = if (distro == DistroType.DEBIAN) {
+            "sudo apt update && sudo apt install -y python3"
+        } else {
+            "sudo apk add python3"
+        }
+
+        // Install t4a-storage CLI
         val t4aStorageScript = File(rootfsDir, "usr/local/bin/t4a-storage")
         t4aStorageScript.writeText(
             """
-            #!/usr/bin/python3
+            #!/bin/sh
+            if ! command -v python3 >/dev/null 2>&1; then
+                printf '\033[1;33m[!]\033[0m python3 is needed for the t4a-storage CLI.\n'
+                printf 'Run: %s\n' "$pythonInstallHint"
+                printf 'Or manage storage mounts via the Scoped Storage UI in Settings.\n'
+                exit 1
+            fi
+            exec python3 - "$@" <<'PYEOF'
             import sys, json, os
 
             config_path = "/etc/t4a/storage_mounts.json"
@@ -262,12 +443,14 @@ class RootfsManager(private val context: Context) {
                 print("  t4a-storage disable <id|all>   Disable access to a folder")
                 print("  t4a-storage add <name> <path>  Map a custom phone folder")
                 print("  t4a-storage remove <id>        Remove a custom mapped folder")
+            PYEOF
             """.trimIndent() + "\n"
         )
         try {
             Os.chmod(t4aStorageScript.absolutePath, 0b111_101_101)
         } catch (_: Exception) {}
 
+        // User Home directories
         val userHome = File(rootfsDir, "home/$username").apply { mkdirs() }
         File(userHome, "projects").mkdirs()
         File(userHome, "storage").mkdirs()
@@ -278,10 +461,12 @@ class RootfsManager(private val context: Context) {
         File(rootHome, ".local/bin").mkdirs()
         File(rootHome, "bin").mkdirs()
 
+        val distroLabel = if (distro == DistroType.DEBIAN) "Debian 13 (Trixie)" else "Alpine Linux"
+        val pkgHint = if (distro == DistroType.DEBIAN) "sudo apt update && sudo apt install -y <pkg>" else "sudo apk update && sudo apk add <pkg>"
+
         val userRc = """
-            # Terminal4Android Alpine shell profile
+            # Terminal4Android shell profile for ${distro.displayName}
             export PATH="${'$'}HOME/.local/bin:${'$'}HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${'$'}PATH"
-            export HISTFILE="${'$'}HOME/.ash_history"
             export HISTSIZE=5000
 
             _t4a_pwd() {
@@ -311,10 +496,9 @@ class RootfsManager(private val context: Context) {
             alias ...='cd ../..'
 
             sysinfo() {
-                printf '\033[1;32mDistro:\033[0m %s\n' "$(cat /etc/alpine-release 2>/dev/null || echo Alpine)"
+                printf '\033[1;32mDistro:\033[0m %s (%s)\n' "$distroLabel" "${distro.libc}"
                 printf '\033[1;32mHost:\033[0m   %s\n' "$(hostname 2>/dev/null || echo '"$hostname"')"
                 printf '\033[1;32mArch:\033[0m   %s\n' "$(uname -m)"
-                printf '\033[1;32mKernel:\033[0m %s\n' "$(uname -r)"
                 printf '\033[1;32mUser:\033[0m   %s (uid=%s)\n' "$(id -un)" "$(id -u)"
                 printf '\033[1;32mHome:\033[0m   %s\n' "${'$'}HOME"
             }
@@ -322,7 +506,8 @@ class RootfsManager(private val context: Context) {
             help() {
                 printf '\033[1;32mUser scope:\033[0m run commands freely as %s\n' "$(id -un)"
                 printf '\033[1;32mRoot scope:\033[0m sudo <cmd>, sudo -s, sudo -i, sudo -k\n'
-                printf '\033[1;32mPackages:\033[0m   sudo apk update && sudo apk add git python3 vim bash\n'
+                printf '\033[1;32mPackages:\033[0m   %s\n' "$pkgHint"
+                printf '\033[1;32mStorage:\033[0m    t4a-storage list\n'
             }
         """.trimIndent() + "\n"
 
@@ -331,8 +516,8 @@ class RootfsManager(private val context: Context) {
             """
             export PATH="${'$'}HOME/.local/bin:${'$'}HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${'$'}PATH"
             export ENV="${'$'}HOME/.ashrc"
-            . "${'$'}HOME/.ashrc"
-            printf '\033[1;37mTerminal4Android\033[0m \033[2m· Alpine %s · %s\033[0m\n' "$(uname -m)" "$(id -un)"
+            [ -f "${'$'}HOME/.ashrc" ] && . "${'$'}HOME/.ashrc"
+            printf '\033[1;37mTerminal4Android\033[0m \033[2m· %s (%s) · %s\033[0m\n' "$distroLabel" "$(uname -m)" "$(id -un)"
             """.trimIndent() + "\n"
         )
         File(userHome, ".bashrc").writeText(
@@ -347,7 +532,7 @@ class RootfsManager(private val context: Context) {
             """
             export PATH="/root/.local/bin:/root/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:${'$'}PATH"
             export ENV="${'$'}HOME/.ashrc"
-            . "${'$'}HOME/.ashrc"
+            [ -f "${'$'}HOME/.ashrc" ] && . "${'$'}HOME/.ashrc"
             """.trimIndent() + "\n"
         )
         File(rootHome, ".bashrc").writeText(
@@ -358,37 +543,12 @@ class RootfsManager(private val context: Context) {
         )
     }
 
-    fun ensureUserShellConfig(username: String) {
+    fun ensureUserShellConfig(username: String, distro: DistroType = activeDistro) {
+        val rootfsDir = getRootfsDir(distro)
         val tmpDir = File(rootfsDir, "tmp")
         tmpDir.mkdirs()
         try {
-            // Ensure /tmp is always 01777 (drwxrwxrwt) with sticky bit 't'
-            Os.chmod(tmpDir.absolutePath, 0b001_111_111_111)
-        } catch (_: Exception) {
-        }
-
-        val t4aDebugScript = File(rootfsDir, "usr/local/bin/t4a-debug")
-        File(rootfsDir, "usr/local/bin").mkdirs()
-        t4aDebugScript.writeText(
-            """
-            #!/bin/sh
-            printf '\033[1;36m=== Terminal4Android Debug & Network Info ===\033[0m\n'
-            printf '\033[1;32mHost:\033[0m   %s | \033[1;32mArch:\033[0m %s | \033[1;32mUser:\033[0m %s\n' "${'$'}(hostname 2>/dev/null)" "${'$'}(uname -m)" "${'$'}(whoami)"
-            printf '\033[1;32mIP:\033[0m     %s\n' "${'$'}(ip -4 addr show 2>/dev/null | grep -E 'inet ' | grep -v '127.0.0.1' | awk '{print ${'$'}2}' | cut -d/ -f1 | head -n 1 || echo 'Not connected')"
-            printf '\n\033[1;36m=== Fixed SSH Server (Port 8022) ===\033[0m\n'
-            if nc -z -w 1 127.0.0.1 8022 2>/dev/null || pgrep sshd >/dev/null 2>&1 || pgrep dropbear >/dev/null 2>&1; then
-                printf '\033[1;32mStatus:\033[0m  RUNNING on port 8022\n'
-                printf '\033[1;33mWi-Fi:\033[0m   ssh %s@<device-ip> -p 8022\n' "${'$'}(whoami)"
-                printf '\033[1;33mUSB:\033[0m     adb forward tcp:8022 tcp:8022 && ssh %s@localhost -p 8022\n' "${'$'}(whoami)"
-            else
-                printf '\033[1;31mStatus:\033[0m  STOPPED (Start via top-bar Bug icon or run: dropbear -R -p 8022 -E &)\n'
-            fi
-            printf '\n\033[1;36m=== Sockets & Permissions ===\033[0m\n'
-            ls -ld /tmp /run/t4a 2>/dev/null
-            """.trimIndent() + "\n"
-        )
-        try {
-            Os.chmod(t4aDebugScript.absolutePath, 0b111_101_101)
+            Os.chmod(tmpDir.absolutePath, 0b001_111_111_111) // 01777
         } catch (_: Exception) {}
 
         val userHome = File(rootfsDir, "home/$username")
@@ -396,23 +556,7 @@ class RootfsManager(private val context: Context) {
         File(userHome, ".local/bin").mkdirs()
         File(userHome, "bin").mkdirs()
         File(userHome, "projects").mkdirs()
-
-        val ashrcFile = File(userHome, ".ashrc")
-        if (!ashrcFile.exists() || !ashrcFile.readText().contains(".local/bin")) {
-            val existing = if (ashrcFile.exists()) ashrcFile.readText() else ""
-            ashrcFile.writeText("export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH\"\n" + existing)
-        }
-
-        val profileFile = File(userHome, ".profile")
-        if (!profileFile.exists() || !profileFile.readText().contains(".local/bin")) {
-            val existing = if (profileFile.exists()) profileFile.readText() else ""
-            profileFile.writeText("export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH\"\n" + existing)
-        }
-
-        val bashrcFile = File(userHome, ".bashrc")
-        if (!bashrcFile.exists() || !bashrcFile.readText().contains(".local/bin")) {
-            bashrcFile.writeText("export PATH=\"\$HOME/.local/bin:\$HOME/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:\$PATH\"\n[ -f \"\$HOME/.ashrc\" ] && . \"\$HOME/.ashrc\"\n")
-        }
+        File(userHome, "storage").mkdirs()
     }
 
     fun buildProotLaunchSpec(
@@ -421,8 +565,10 @@ class RootfsManager(private val context: Context) {
         cwd: String,
         cmdArgs: List<String>,
         sudoToken: String,
+        distro: DistroType = activeDistro,
         term: String = "xterm-256color"
     ): ProotLaunchSpec {
+        val rootfsDir = getRootfsDir(distro)
         val nativeDir = context.applicationInfo.nativeLibraryDir
         val prootBin = File(nativeDir, "libproot.so").absolutePath
         val loaderBin = File(nativeDir, "libproot-loader.so").absolutePath
@@ -463,7 +609,8 @@ class RootfsManager(private val context: Context) {
         )
         args.addAll(storageBindings)
 
-        args.addAll(cmdArgs)
+        val actualCmdArgs = if (cmdArgs.isEmpty()) listOf(distro.defaultShell, "-l") else cmdArgs
+        args.addAll(actualCmdArgs)
 
         val homeInside = if (asRoot) "/root" else "/home/$username"
         val userInside = if (asRoot) "root" else username
@@ -474,7 +621,7 @@ class RootfsManager(private val context: Context) {
             "TERM=$term",
             "COLORTERM=truecolor",
             "LANG=C.UTF-8",
-            "SHELL=/bin/sh",
+            "SHELL=${distro.defaultShell}",
             "ENV=$homeInside/.ashrc",
             "TMPDIR=/tmp",
             "PATH=$homeInside/.local/bin:$homeInside/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
@@ -483,7 +630,8 @@ class RootfsManager(private val context: Context) {
             "PROOT_TMP_DIR=${context.cacheDir.absolutePath}",
             "T4A_SUDO_SOCK=/run/t4a/sudo.sock",
             "T4A_SUDO_TOKEN=$sudoToken",
-            "T4A_SUDO_USER=$username"
+            "T4A_SUDO_USER=$username",
+            "T4A_DISTRO=${distro.id}"
         )
 
         return ProotLaunchSpec(
@@ -494,127 +642,166 @@ class RootfsManager(private val context: Context) {
         )
     }
 
-    private fun extractAssetTarGz(
-        assetPath: String,
+    fun extractArchiveStream(
+        rawStream: InputStream,
+        totalBytes: Long,
         targetDir: File,
         onProgress: (Float) -> Unit
     ) {
-        val totalBytes = try {
-            context.assets.openFd(assetPath).length.coerceAtLeast(1L)
-        } catch (_: Exception) {
-            4_030_000L
+        val buffered = BufferedInputStream(rawStream, 65536)
+        buffered.mark(32)
+        val magic = ByteArray(6)
+        val readBytes = buffered.read(magic)
+        buffered.reset()
+
+        val counting = CountingInputStream(buffered)
+
+        val isGzip = readBytes >= 2 && magic[0] == 0x1F.toByte() && magic[1] == 0x8B.toByte()
+        val isXz = readBytes >= 6 && magic[0] == 0xFD.toByte() &&
+            magic[1] == '7'.code.toByte() &&
+            magic[2] == 'z'.code.toByte() &&
+            magic[3] == 'X'.code.toByte() &&
+            magic[4] == 'Z'.code.toByte() &&
+            magic[5] == 0x00.toByte()
+
+        val decompressStream: InputStream = when {
+            isGzip -> GZIPInputStream(counting, 65536)
+            isXz -> XZInputStream(counting)
+            else -> counting
         }
 
-        context.assets.open(assetPath).use { rawStream ->
-            val counting = CountingInputStream(rawStream)
-            GZIPInputStream(BufferedInputStream(counting, 65536)).use { tarStream ->
-                val header = ByteArray(512)
-                val copyBuf = ByteArray(32768)
-                var nextLongName: String? = null
-                var nextLongLink: String? = null
-                val pendingModes = ArrayList<Pair<File, Int>>()
+        val prefixesToStrip = listOf(
+            "debian-trixie-aarch64/",
+            "debian-bookworm-aarch64/",
+            "debian-arm64/",
+            "alpine-minirootfs-aarch64/"
+        )
 
-                while (readFully(tarStream, header)) {
-                    if (header.all { it == 0.toByte() }) break
+        val header = ByteArray(512)
+        val copyBuf = ByteArray(32768)
+        var nextLongName: String? = null
+        var nextLongLink: String? = null
+        val pendingModes = ArrayList<Pair<File, Int>>()
 
-                    val rawName = readCString(header, 0, 100)
-                    val prefix = readCString(header, 345, 155)
-                    val fullName = nextLongName ?: if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
-                    nextLongName = null
+        while (readFully(decompressStream, header)) {
+            if (header.all { it == 0.toByte() }) break
 
-                    val mode = readOctal(header, 100, 8)
-                    val size = readOctalLong(header, 124, 12)
-                    val typeFlag = header[156].toInt().toChar()
-                    val linkName = nextLongLink ?: readCString(header, 157, 100)
-                    nextLongLink = null
+            val rawName = readCString(header, 0, 100)
+            val prefix = readCString(header, 345, 155)
+            val fullName = nextLongName ?: if (prefix.isNotEmpty()) "$prefix/$rawName" else rawName
+            nextLongName = null
 
-                    if (typeFlag == 'L' || typeFlag == 'K' || typeFlag == 'x' || typeFlag == 'g') {
-                        val metaBytes = ByteArray(size.toInt())
-                        if (!readFully(tarStream, metaBytes)) break
-                        skipPadding(tarStream, size)
-                        val metaStr = String(metaBytes, Charsets.UTF_8).trimEnd('\u0000', '\n')
-                        if (typeFlag == 'L') nextLongName = metaStr
-                        if (typeFlag == 'K') nextLongLink = metaStr
-                        if (typeFlag == 'x') {
-                            metaStr.lineSequence().forEach { line ->
-                                val idx = line.indexOf(" path=")
-                                if (idx > 0) nextLongName = line.substring(idx + 6)
-                            }
-                        }
-                        continue
+            val mode = readOctal(header, 100, 8)
+            val size = readOctalLong(header, 124, 12)
+            val typeFlag = header[156].toInt().toChar()
+            val linkName = nextLongLink ?: readCString(header, 157, 100)
+            nextLongLink = null
+
+            if (typeFlag == 'L' || typeFlag == 'K' || typeFlag == 'x' || typeFlag == 'g') {
+                val metaBytes = ByteArray(size.toInt())
+                if (!readFully(decompressStream, metaBytes)) break
+                skipPadding(decompressStream, size)
+                val metaStr = String(metaBytes, Charsets.UTF_8).trimEnd('\u0000', '\n')
+                if (typeFlag == 'L') nextLongName = metaStr
+                if (typeFlag == 'K') nextLongLink = metaStr
+                if (typeFlag == 'x') {
+                    metaStr.lineSequence().forEach { line ->
+                        val idx = line.indexOf(" path=")
+                        if (idx > 0) nextLongName = line.substring(idx + 6)
                     }
-
-                    val cleanPath = fullName.removePrefix("./").removePrefix("/")
-                    if (cleanPath.isEmpty() || cleanPath == ".") {
-                        skipDataAndPadding(tarStream, size)
-                        continue
-                    }
-
-                    val outFile = File(targetDir, cleanPath)
-                    if (!outFile.canonicalPath.startsWith(targetDir.canonicalPath)) {
-                        skipDataAndPadding(tarStream, size)
-                        continue
-                    }
-
-                    when (typeFlag) {
-                        '5' -> {
-                            outFile.mkdirs()
-                            pendingModes.add(outFile to (mode and 0xFFF))
-                        }
-                        '2' -> {
-                            outFile.parentFile?.mkdirs()
-                            if (outFile.exists()) outFile.delete()
-                            try {
-                                Os.symlink(linkName, outFile.absolutePath)
-                            } catch (_: Exception) {
-                            }
-                        }
-                        '1' -> {
-                            outFile.parentFile?.mkdirs()
-                            val target = File(targetDir, linkName.removePrefix("./").removePrefix("/"))
-                            if (target.exists()) {
-                                try {
-                                    Os.link(target.absolutePath, outFile.absolutePath)
-                                } catch (_: Exception) {
-                                    target.copyTo(outFile, overwrite = true)
-                                }
-                            }
-                        }
-                        '0', '\u0000' -> {
-                            outFile.parentFile?.mkdirs()
-                            FileOutputStream(outFile).use { fos ->
-                                var remaining = size
-                                while (remaining > 0) {
-                                    val toRead = minOf(copyBuf.size.toLong(), remaining).toInt()
-                                    val r = tarStream.read(copyBuf, 0, toRead)
-                                    if (r <= 0) break
-                                    fos.write(copyBuf, 0, r)
-                                    remaining -= r
-                                }
-                            }
-                            skipPadding(tarStream, size)
-                            try {
-                                Os.chmod(outFile.absolutePath, (mode and 0xFFF).coerceAtLeast(0b110_100_100))
-                            } catch (_: Exception) {
-                            }
-                        }
-                        else -> skipDataAndPadding(tarStream, size)
-                    }
-
-                    onProgress((counting.bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
                 }
+                continue
+            }
 
-                for ((dir, m) in pendingModes) {
-                    try {
-                        Os.chmod(dir.absolutePath, m or 0b111_000_000)
-                    } catch (_: Exception) {
-                    }
+            var cleanPath = fullName.removePrefix("./").removePrefix("/")
+            for (p in prefixesToStrip) {
+                if (cleanPath.startsWith(p)) {
+                    cleanPath = cleanPath.removePrefix(p)
+                    break
                 }
             }
+
+            if (cleanPath.isEmpty() || cleanPath == ".") {
+                skipDataAndPadding(decompressStream, size)
+                continue
+            }
+
+            val outFile = File(targetDir, cleanPath)
+            if (!outFile.canonicalPath.startsWith(targetDir.canonicalPath)) {
+                skipDataAndPadding(decompressStream, size)
+                continue
+            }
+
+            when (typeFlag) {
+                '5' -> {
+                    outFile.mkdirs()
+                    pendingModes.add(outFile to (mode and 0xFFF))
+                }
+                '2' -> {
+                    outFile.parentFile?.mkdirs()
+                    if (outFile.exists()) outFile.delete()
+                    var cleanLink = linkName.removePrefix("./")
+                    for (p in prefixesToStrip) {
+                        if (cleanLink.startsWith(p)) {
+                            cleanLink = cleanLink.removePrefix(p)
+                            break
+                        }
+                    }
+                    try {
+                        Os.symlink(cleanLink, outFile.absolutePath)
+                    } catch (_: Exception) {}
+                }
+                '1' -> {
+                    outFile.parentFile?.mkdirs()
+                    var cleanTarget = linkName.removePrefix("./").removePrefix("/")
+                    for (p in prefixesToStrip) {
+                        if (cleanTarget.startsWith(p)) {
+                            cleanTarget = cleanTarget.removePrefix(p)
+                            break
+                        }
+                    }
+                    val target = File(targetDir, cleanTarget)
+                    if (target.exists()) {
+                        try {
+                            Os.link(target.absolutePath, outFile.absolutePath)
+                        } catch (_: Exception) {
+                            try {
+                                target.copyTo(outFile, overwrite = true)
+                            } catch (_: Exception) {}
+                        }
+                    }
+                }
+                '0', '\u0000' -> {
+                    outFile.parentFile?.mkdirs()
+                    FileOutputStream(outFile).use { fos ->
+                        var remaining = size
+                        while (remaining > 0) {
+                            val toRead = minOf(copyBuf.size.toLong(), remaining).toInt()
+                            val r = decompressStream.read(copyBuf, 0, toRead)
+                            if (r <= 0) break
+                            fos.write(copyBuf, 0, r)
+                            remaining -= r
+                        }
+                    }
+                    skipPadding(decompressStream, size)
+                    try {
+                        Os.chmod(outFile.absolutePath, (mode and 0xFFF).coerceAtLeast(0b110_100_100))
+                    } catch (_: Exception) {}
+                }
+                else -> skipDataAndPadding(decompressStream, size)
+            }
+
+            onProgress((counting.bytesRead.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+        }
+
+        for ((dir, m) in pendingModes) {
+            try {
+                Os.chmod(dir.absolutePath, m or 0b111_000_000)
+            } catch (_: Exception) {}
         }
     }
 
-    private fun readFully(stream: java.io.InputStream, buf: ByteArray): Boolean {
+    private fun readFully(stream: InputStream, buf: ByteArray): Boolean {
         var off = 0
         while (off < buf.size) {
             val r = stream.read(buf, off, buf.size - off)
@@ -624,7 +811,7 @@ class RootfsManager(private val context: Context) {
         return true
     }
 
-    private fun skipPadding(stream: java.io.InputStream, size: Long) {
+    private fun skipPadding(stream: InputStream, size: Long) {
         val rem = (512 - (size % 512)) % 512
         var toSkip = rem
         while (toSkip > 0) {
@@ -638,7 +825,7 @@ class RootfsManager(private val context: Context) {
         }
     }
 
-    private fun skipDataAndPadding(stream: java.io.InputStream, size: Long) {
+    private fun skipDataAndPadding(stream: InputStream, size: Long) {
         var toSkip = size
         while (toSkip > 0) {
             val s = stream.skip(toSkip)
@@ -652,33 +839,55 @@ class RootfsManager(private val context: Context) {
         skipPadding(stream, size)
     }
 
-    private fun readCString(buf: ByteArray, offset: Int, len: Int): String {
+    private fun readCString(buf: ByteArray, offset: Int, length: Int): String {
         var end = offset
-        val limit = offset + len
+        val limit = offset + length
         while (end < limit && buf[end] != 0.toByte()) end++
-        return String(buf, offset, end - offset, Charsets.UTF_8)
+        return String(buf, offset, end - offset, Charsets.UTF_8).trim()
     }
 
-    private fun readOctal(buf: ByteArray, offset: Int, len: Int): Int =
-        readOctalLong(buf, offset, len).toInt()
-
-    private fun readOctalLong(buf: ByteArray, offset: Int, len: Int): Long {
-        val s = readCString(buf, offset, len).trim()
-        if (s.isEmpty()) return 0L
-        return s.toLongOrNull(8) ?: 0L
-    }
-
-    private class CountingInputStream(private val inner: java.io.InputStream) : java.io.InputStream() {
-        var bytesRead: Long = 0
-        override fun read(): Int {
-            val b = inner.read()
-            if (b >= 0) bytesRead++
-            return b
+    private fun readOctal(buf: ByteArray, offset: Int, length: Int): Int {
+        var end = offset + length - 1
+        while (end >= offset && (buf[end] == 0.toByte() || buf[end] == ' '.code.toByte())) end--
+        if (end < offset) return 0
+        var start = offset
+        while (start <= end && buf[start] == ' '.code.toByte()) start++
+        var result = 0
+        for (i in start..end) {
+            val digit = buf[i] - '0'.code.toByte()
+            if (digit in 0..7) result = (result shl 3) or digit
         }
+        return result
+    }
+
+    private fun readOctalLong(buf: ByteArray, offset: Int, length: Int): Long {
+        var end = offset + length - 1
+        while (end >= offset && (buf[end] == 0.toByte() || buf[end] == ' '.code.toByte())) end--
+        if (end < offset) return 0L
+        var start = offset
+        while (start <= end && buf[start] == ' '.code.toByte()) start++
+        var result = 0L
+        for (i in start..end) {
+            val digit = buf[i] - '0'.code.toByte()
+            if (digit in 0..7) result = (result shl 3) or digit.toLong()
+        }
+        return result
+    }
+
+    private class CountingInputStream(inStream: InputStream) : java.io.FilterInputStream(inStream) {
+        var bytesRead: Long = 0L
+            private set
+
+        override fun read(): Int {
+            val r = super.read()
+            if (r >= 0) bytesRead++
+            return r
+        }
+
         override fun read(b: ByteArray, off: Int, len: Int): Int {
-            val n = inner.read(b, off, len)
-            if (n > 0) bytesRead += n
-            return n
+            val r = super.read(b, off, len)
+            if (r > 0) bytesRead += r
+            return r
         }
     }
 

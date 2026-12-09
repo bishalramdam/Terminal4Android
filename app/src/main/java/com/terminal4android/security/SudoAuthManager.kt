@@ -3,6 +3,7 @@ package com.terminal4android.security
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
+import com.terminal4android.distro.DistroType
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -99,12 +100,37 @@ class SudoAuthManager(
     @Volatile
     private var lockoutUntilMs: Long = 0L
 
-    fun isConfigured(): Boolean =
-        !storage.getString(KEY_USERNAME).isNullOrBlank() &&
-            !storage.getString(KEY_SALT).isNullOrBlank() &&
-            !storage.getString(KEY_HASH).isNullOrBlank()
+    fun getActiveDistro(): DistroType {
+        val id = storage.getString(KEY_ACTIVE_DISTRO) ?: DistroType.ALPINE.id
+        return DistroType.fromId(id)
+    }
 
-    fun getUsername(): String = storage.getString(KEY_USERNAME) ?: "user"
+    fun setActiveDistro(distro: DistroType) {
+        storage.putString(KEY_ACTIVE_DISTRO, distro.id)
+    }
+
+    private fun userKey(distro: DistroType): String = "username_${distro.id}"
+    private fun saltKey(distro: DistroType): String = "salt_${distro.id}"
+    private fun hashKey(distro: DistroType): String = "hash_${distro.id}"
+
+    fun isConfigured(distro: DistroType? = null): Boolean {
+        val target = distro ?: getActiveDistro()
+        val user = storage.getString(userKey(target)) ?: (if (target == DistroType.ALPINE) storage.getString(KEY_USERNAME) else null)
+        val salt = storage.getString(saltKey(target)) ?: (if (target == DistroType.ALPINE) storage.getString(KEY_SALT) else null)
+        val hash = storage.getString(hashKey(target)) ?: (if (target == DistroType.ALPINE) storage.getString(KEY_HASH) else null)
+        return !user.isNullOrBlank() && !salt.isNullOrBlank() && !hash.isNullOrBlank()
+    }
+
+    fun getUsername(distro: DistroType? = null): String {
+        val target = distro ?: getActiveDistro()
+        val user = storage.getString(userKey(target))
+        if (!user.isNullOrBlank()) return user
+        if (target == DistroType.ALPINE) {
+            val legacy = storage.getString(KEY_USERNAME)
+            if (!legacy.isNullOrBlank()) return legacy
+        }
+        return "user"
+    }
 
     fun getCacheTimeoutMinutes(): Long = storage.getLong(KEY_CACHE_MINUTES, DEFAULT_CACHE_MINUTES)
 
@@ -114,23 +140,36 @@ class SudoAuthManager(
     }
 
     @Synchronized
-    fun configure(username: String, password: String) {
+    fun configure(username: String, password: String, distro: DistroType? = null) {
+        val target = distro ?: getActiveDistro()
         val cleanUser = sanitizeUsername(username)
         require(password.length >= 4) { "Password must be at least 4 characters" }
         val salt = ByteArray(16).also { random.nextBytes(it) }
         val hash = pbkdf2(password, salt)
-        storage.putString(KEY_USERNAME, cleanUser)
-        storage.putString(KEY_SALT, Base64.getEncoder().encodeToString(salt))
-        storage.putString(KEY_HASH, Base64.getEncoder().encodeToString(hash))
+        val saltB64 = Base64.getEncoder().encodeToString(salt)
+        val hashB64 = Base64.getEncoder().encodeToString(hash)
+
+        storage.putString(userKey(target), cleanUser)
+        storage.putString(saltKey(target), saltB64)
+        storage.putString(hashKey(target), hashB64)
+
+        // Keep legacy keys updated for primary distro
+        if (target == DistroType.ALPINE || storage.getString(KEY_USERNAME).isNullOrBlank()) {
+            storage.putString(KEY_USERNAME, cleanUser)
+            storage.putString(KEY_SALT, saltB64)
+            storage.putString(KEY_HASH, hashB64)
+        }
+
         invalidateCache()
         failedCount = 0
         lockoutUntilMs = 0L
     }
 
     @Synchronized
-    fun changePassword(currentPassword: String, newPassword: String): Boolean {
-        if (verifyPassword(currentPassword) != SudoVerifyResult.Success) return false
-        configure(getUsername(), newPassword)
+    fun changePassword(currentPassword: String, newPassword: String, distro: DistroType? = null): Boolean {
+        val target = distro ?: getActiveDistro()
+        if (verifyPassword(currentPassword, target) != SudoVerifyResult.Success) return false
+        configure(getUsername(target), newPassword, target)
         return true
     }
 
@@ -147,20 +186,18 @@ class SudoAuthManager(
     }
 
     @Synchronized
-    fun verifyPassword(password: String): SudoVerifyResult {
+    fun verifyPassword(password: String, distro: DistroType? = null): SudoVerifyResult {
+        val target = distro ?: getActiveDistro()
         val now = clockMs()
         if (now < lockoutUntilMs) {
             val remSec = ((lockoutUntilMs - now + 999L) / 1000L).coerceAtLeast(1L)
             return SudoVerifyResult.LockedOut(remSec)
         }
 
-        val saltB64 = storage.getString(KEY_SALT) ?: return SudoVerifyResult.InvalidPassword
-        val hashB64 = storage.getString(KEY_HASH) ?: return SudoVerifyResult.InvalidPassword
-        val salt = Base64.getDecoder().decode(saltB64)
-        val expectedHash = Base64.getDecoder().decode(hashB64)
-        val actualHash = pbkdf2(password, salt)
+        val match = checkHash(password, target) ||
+            (distro == null && DistroType.entries.any { it != target && isConfigured(it) && checkHash(password, it) })
 
-        return if (MessageDigest.isEqual(expectedHash, actualHash)) {
+        return if (match) {
             failedCount = 0
             lockoutUntilMs = 0L
             val timeoutMs = getCacheTimeoutMinutes() * 60_000L
@@ -173,6 +210,23 @@ class SudoAuthManager(
                 failedCount = 0
             }
             SudoVerifyResult.InvalidPassword
+        }
+    }
+
+    private fun checkHash(password: String, target: DistroType): Boolean {
+        val saltB64 = storage.getString(saltKey(target))
+            ?: (if (target == DistroType.ALPINE) storage.getString(KEY_SALT) else null)
+            ?: return false
+        val hashB64 = storage.getString(hashKey(target))
+            ?: (if (target == DistroType.ALPINE) storage.getString(KEY_HASH) else null)
+            ?: return false
+        return try {
+            val salt = Base64.getDecoder().decode(saltB64)
+            val expectedHash = Base64.getDecoder().decode(hashB64)
+            val actualHash = pbkdf2(password, salt)
+            MessageDigest.isEqual(expectedHash, actualHash)
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -194,6 +248,7 @@ class SudoAuthManager(
     }
 
     companion object {
+        private const val KEY_ACTIVE_DISTRO = "active_distro"
         private const val KEY_USERNAME = "username"
         private const val KEY_SALT = "salt"
         private const val KEY_HASH = "hash"
