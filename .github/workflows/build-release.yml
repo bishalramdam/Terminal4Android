@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag (e.g. v0.1.0)"
+        description: "Release tag (e.g. v0.1.1)"
         required: false
-        default: "v0.1.0"
+        default: "v0.1.1"
   push:
     tags:
       - "v*"
@@ -37,22 +37,46 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
-      - name: Run unit tests and build APK
-        run: ./gradlew -Dorg.gradle.java.home="$JAVA_HOME" testDebugUnitTest assembleDebug --no-daemon
+      - name: Decode release keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is not configured"
+            exit 1
+          fi
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.jks"
+          echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
 
-      - name: Package APK
+      - name: Run unit tests and build signed Release APK
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          ./gradlew -Dorg.gradle.java.home="$JAVA_HOME" testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Verify APK signature and package
         id: pkg
         run: |
+          APK_SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$APK_SRC" ]; then
+            echo "::error::Expected signed APK at $APK_SRC was not generated"
+            exit 1
+          fi
+          APKSIGNER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "$APK_SRC"
+
           TAG="${{ inputs.tag_name }}"
           if [ -z "$TAG" ]; then
             if [[ "${{ github.ref }}" == refs/tags/* ]]; then
               TAG="${{ github.ref_name }}"
             else
-              TAG="v0.1.0"
+              TAG="v0.1.1"
             fi
           fi
           APK_NAME="Terminal4Android-${TAG}-arm64-v8a.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk "$APK_NAME"
+          cp "$APK_SRC" "$APK_NAME"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "apk=$APK_NAME" >> "$GITHUB_OUTPUT"
 
@@ -75,3 +99,7 @@ jobs:
               --title "Terminal4Android $TAG" \
               --generate-notes
           fi
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/release.jks"

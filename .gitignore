@@ -11,6 +11,9 @@ captures/
 .cxx
 *.apk
 *.aab
+*.jks
+*.keystore
+*.env
 
 # User personal backups & recovery files
 /recovered_backup/
